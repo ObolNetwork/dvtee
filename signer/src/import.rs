@@ -150,6 +150,24 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({"message": msg}))).into_response()
 }
 
+/// The lower-case 0x pubkeys an EIP-3076 interchange has entries for.
+/// The interchange already parsed in `SlashingDb::import`, so failures here
+/// only mean an empty list.
+fn interchange_pubkeys(interchange: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(interchange)
+        .ok()
+        .and_then(|v| {
+            v.get("data")?.as_array().map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|e| e.get("pubkey")?.as_str())
+                    .map(|pk| format!("0x{}", pk.trim_start_matches("0x").to_lowercase()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
 /// The keymanager API's import request body.
 #[derive(Deserialize)]
 struct ImportRequest {
@@ -196,45 +214,62 @@ async fn import_keystores(
     let slashing = req.slashing_protection;
 
     let st2 = st.clone();
-    let result =
-        tokio::task::spawn_blocking(move || -> Result<Vec<[u8; 48]>, (StatusCode, String)> {
-            let secrets =
-                decrypt_all(&keystores, &passwords).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-            let pubkeys: Vec<[u8; 48]> = secrets.iter().map(SecretKey::public_key).collect();
-            let mut seen = pubkeys.clone();
-            seen.sort();
-            seen.dedup();
-            if seen.len() != pubkeys.len() {
-                return Err((StatusCode::BAD_REQUEST, "duplicate keystores".into()));
-            }
-            if let Some(interchange) = &slashing {
-                st2.db
+    type Imported = (Vec<[u8; 48]>, Option<(usize, Vec<String>)>);
+    let result = tokio::task::spawn_blocking(move || -> Result<Imported, (StatusCode, String)> {
+        let secrets =
+            decrypt_all(&keystores, &passwords).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        let pubkeys: Vec<[u8; 48]> = secrets.iter().map(SecretKey::public_key).collect();
+        let mut seen = pubkeys.clone();
+        seen.sort();
+        seen.dedup();
+        if seen.len() != pubkeys.len() {
+            return Err((StatusCode::BAD_REQUEST, "duplicate keystores".into()));
+        }
+        let history = match &slashing {
+            Some(interchange) => {
+                let entries = st2
+                    .db
                     .import(interchange.as_bytes())
                     .map_err(|e| (StatusCode::BAD_REQUEST, format!("slashing protection: {e}")))?;
+                Some((entries, interchange_pubkeys(interchange)))
             }
-            persist(&st2.data_dir, &st2.keystores_dir, &keystores, &passwords).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("persisting keys: {e}"),
-                )
-            })?;
-            Ok(pubkeys)
-        })
-        .await;
+            None => None,
+        };
+        persist(&st2.data_dir, &st2.keystores_dir, &keystores, &passwords).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("persisting keys: {e}"),
+            )
+        })?;
+        Ok((pubkeys, history))
+    })
+    .await;
 
     match result {
-        Ok(Ok(pubkeys)) => {
+        Ok(Ok((pubkeys, history))) => {
+            let mut data = Vec::with_capacity(pubkeys.len());
             for pk in &pubkeys {
-                tracing::info!(pubkey = %format!("0x{}", hex::encode(pk)), "imported key");
+                let pk_hex = format!("0x{}", hex::encode(pk));
+                // Say per key whether slashing history arrived, so an export
+                // for other keys (say, the aggregate rather than the share
+                // pubkeys) is visible to the caller instead of silently empty.
+                let message = match &history {
+                    None => "no slashing protection history was sent",
+                    Some((_, keys)) if keys.contains(&pk_hex) => {
+                        "slashing protection history imported"
+                    }
+                    Some(_) => "the slashing protection history has no entry for this key",
+                };
+                tracing::info!(pubkey = %pk_hex, history = message, "imported key");
+                data.push(json!({"status": "imported", "message": message}));
+            }
+            if let Some((entries, _)) = &history {
+                tracing::info!(entries, "imported slashing protection");
             }
             tracing::info!(
                 keys = pubkeys.len(),
                 "keys imported; waiting for the cluster lock"
             );
-            let data: Vec<_> = pubkeys
-                .iter()
-                .map(|_| json!({"status": "imported", "message": ""}))
-                .collect();
             *keys = pubkeys;
             Json(json!({"data": data})).into_response()
         }
@@ -460,6 +495,46 @@ mod tests {
 
     fn import_body(ks: &str, pw: &str) -> String {
         json!({"keystores": [ks], "passwords": [pw]}).to_string()
+    }
+
+    /// An EIP-3076 interchange with one attestation for `pk`, on the
+    /// fixture's all-zero genesis validators root.
+    fn interchange_for(pk: &[u8; 48]) -> String {
+        json!({
+            "metadata": {"interchange_format_version": "5",
+                         "genesis_validators_root": format!("0x{}", hex::encode([0u8; 32]))},
+            "data": [{"pubkey": format!("0x{}", hex::encode(pk)), "signed_blocks": [],
+                      "signed_attestations": [{"source_epoch": "30", "target_epoch": "31"}]}]
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn slashing_history_is_reported_per_key() {
+        let (ks, pw) = share_keystore();
+        let cases = [
+            (None, "no slashing protection history was sent"),
+            (
+                Some(secret(1).public_key()),
+                "slashing protection history imported",
+            ),
+            // An export for another key, such as the aggregate pubkey.
+            (
+                Some(secret(2).public_key()),
+                "the slashing protection history has no entry for this key",
+            ),
+        ];
+        for (history, want) in cases {
+            let f = fixture();
+            let mut body = json!({"keystores": [ks.clone()], "passwords": [pw.clone()]});
+            if let Some(pk) = history {
+                body["slashing_protection"] = json!(interchange_for(&pk));
+            }
+            let (status, body) =
+                post(&f.state, "/eth/v1/keystores", Some(TOKEN), body.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"][0]["message"], want);
+        }
     }
 
     #[tokio::test]
