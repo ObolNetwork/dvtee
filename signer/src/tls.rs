@@ -114,7 +114,9 @@ fn provider() -> Arc<CryptoProvider> {
 }
 
 /// Loads `cert.pem`/`key.pem` from `dir`, generating a self-signed pair for
-/// `sans` on first use.
+/// `sans` on first use, or when a crash or power cut left the pair missing or
+/// unreadable (then the attested certificate changes, which clients pick up
+/// from the next attestation evidence, as on first boot).
 pub fn load_or_generate(
     dir: &Path,
     sans: &[String],
@@ -124,18 +126,17 @@ pub fn load_or_generate(
     let cert_path = dir.join("cert.pem");
     let key_path = dir.join("key.pem");
 
-    if !cert_path.exists() {
-        let ck = rcgen::generate_simple_self_signed(sans.to_vec())
-            .context("generating TLS certificate")?;
-        let key_pem = ck.signing_key.serialize_pem();
-        write_private(&key_path, key_pem.as_bytes())?;
-        std::fs::write(&cert_path, ck.cert.pem())?;
-        tracing::info!(path = %cert_path.display(), ?sans, "generated self-signed TLS certificate");
-    }
-
-    let cert_pem = std::fs::read_to_string(&cert_path)?;
-    let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes()).context("parsing cert.pem")?;
-    let key = PrivateKeyDer::from_pem_file(&key_path).context("parsing key.pem")?;
+    let (cert_pem, cert, key) = match read_pair(&cert_path, &key_path) {
+        Ok(pair) => pair,
+        Err(e) => {
+            if cert_path.exists() || key_path.exists() {
+                tracing::warn!(error = %e, dir = %dir.display(), "TLS key pair unreadable; generating a new one");
+            }
+            generate(dir, &cert_path, &key_path, sans)?;
+            tracing::info!(path = %cert_path.display(), ?sans, "generated self-signed TLS certificate");
+            read_pair(&cert_path, &key_path)?
+        }
+    };
 
     let builder =
         ServerConfig::builder_with_provider(provider()).with_safe_default_protocol_versions()?;
@@ -212,16 +213,54 @@ where
     }
 }
 
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+type Pair = (String, CertificateDer<'static>, PrivateKeyDer<'static>);
+
+fn read_pair(cert_path: &Path, key_path: &Path) -> anyhow::Result<Pair> {
+    let cert_pem = std::fs::read_to_string(cert_path)?;
+    let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes()).context("parsing cert.pem")?;
+    let key = PrivateKeyDer::from_pem_file(key_path).context("parsing key.pem")?;
+    Ok((cert_pem, cert, key))
+}
+
+/// Generates a new pair. The certificate is the commit marker: it is removed
+/// first and written last, each file durably, so a readable `cert.pem` always
+/// sits next to the `key.pem` it was issued for.
+fn generate(dir: &Path, cert_path: &Path, key_path: &Path, sans: &[String]) -> anyhow::Result<()> {
+    let ck =
+        rcgen::generate_simple_self_signed(sans.to_vec()).context("generating TLS certificate")?;
+    match std::fs::remove_file(cert_path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    std::fs::File::open(dir)?.sync_all()?;
+    write_durable(
+        dir,
+        key_path,
+        ck.signing_key.serialize_pem().as_bytes(),
+        0o600,
+    )?;
+    write_durable(dir, cert_path, ck.cert.pem().as_bytes(), 0o644)?;
+    Ok(())
+}
+
+/// Writes through a temporary file, fsyncs it, renames it into place and
+/// fsyncs the directory.
+fn write_durable(dir: &Path, path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(data)?;
-    f.sync_all()
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    std::fs::File::open(dir)?.sync_all()
 }
 
 /// Accepts exactly the client certificates whose SHA-256 DER fingerprint is
@@ -347,6 +386,42 @@ impl ClientCertVerifier for PinnedClients {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sans() -> Vec<String> {
+        vec!["localhost".to_string()]
+    }
+
+    #[test]
+    fn tls_material_is_kept_across_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = load_or_generate(dir.path(), &sans(), None).unwrap();
+        let b = load_or_generate(dir.path(), &sans(), None).unwrap();
+        assert_eq!(a.cert_der, b.cert_der);
+        assert!(!dir.path().join("cert.tmp").exists() && !dir.path().join("key.tmp").exists());
+    }
+
+    /// A power cut can leave an empty cert.pem (written, never synced), or a
+    /// key.pem without its cert.pem; neither may stop the signer starting.
+    #[test]
+    fn tls_material_recovers_from_a_torn_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = load_or_generate(dir.path(), &sans(), None).unwrap();
+
+        std::fs::write(dir.path().join("cert.pem"), "").unwrap();
+        let second = load_or_generate(dir.path(), &sans(), None).unwrap();
+        assert_ne!(first.cert_der, second.cert_der);
+
+        std::fs::remove_file(dir.path().join("cert.pem")).unwrap();
+        let third = load_or_generate(dir.path(), &sans(), None).unwrap();
+        assert_ne!(second.cert_der, third.cert_der);
+
+        std::fs::write(dir.path().join("key.pem"), "garbage").unwrap();
+        let fourth = load_or_generate(dir.path(), &sans(), None).unwrap();
+        assert_ne!(third.cert_der, fourth.cert_der);
+        // And it is stable again afterwards.
+        let fifth = load_or_generate(dir.path(), &sans(), None).unwrap();
+        assert_eq!(fourth.cert_der, fifth.cert_der);
+    }
 
     fn load(text: &str) -> anyhow::Result<PinnedClients> {
         let dir = tempfile::tempdir()?;
