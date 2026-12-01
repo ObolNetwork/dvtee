@@ -4,9 +4,10 @@ Where `dvtee` stands as a Web3Signer-compatible BLS signer for Obol distributed 
 running in AMD SEV-SNP (later Intel TDX and Arm CCA), and what is left before it can hold real keys.
 It was first written in October 2026 and is updated as the work moves.
 
-This repo is published early, before end-to-end testing or hardening, so that others building TEE
-signers can compare designs. Nothing here has run on SEV-SNP hardware or been audited. See
-[Known gaps](#known-gaps) before drawing conclusions from the code.
+This repo was published early so that others building TEE signers can compare designs. Since
+1 December 2026 it signs on Hoodi from SEV-SNP guests on bare metal (see the README's "On Hoodi"). It has not
+been audited, and threshold recovery is not built. See [Known gaps](#known-gaps) before drawing conclusions
+from the code.
 
 ## TL;DR
 
@@ -104,8 +105,8 @@ reviewed at the same time and are superseded by `signer/`.
   uses (EIP-7916, EIP-7495), is hand-rolled and checked against the consensus spec tests (v1.7.0-beta.4
   `ssz_static`) and the ssz-specs progressive vectors.
 
-**Not yet verified:** it has not run inside a real SNP guest. The configfs-tsm path and the SNP and TDX
-report offsets come from the specs; they have not been exercised on hardware.
+**Verified on SNP hardware** (AMD EPYC Milan): configfs-tsm evidence, the SNP report offsets, the derived
+sealing key with a minimum TCB, and live attestation. The TDX offsets still come from the spec only.
 
 ## Where it fits: one diverse share in a cluster
 
@@ -235,8 +236,8 @@ Cluster shape guidance that follows from this:
 **Phase 1: a minimal guest that can be trusted (biggest gap)**
 
 * Build the image with **mkosi**: reproducible builds, a UKI, a dm-verity root via systemd-repart, and
-  a data partition on LUKS2 with dm-integrity (AEAD). **Written, not yet built or booted** (`image/`,
-  first hardware session: [docs/hardware-runbook.md](docs/hardware-runbook.md)).
+  a data partition on LUKS2 with dm-integrity (AEAD). **Built in CI and running on SNP hardware** (`image/`,
+  [docs/hardware-runbook.md](docs/hardware-runbook.md)).
 * No shell, no getty, no sshd and no passwords. The only network listener is dvtee; ceremonies
   reach it through charon on the host. Logs go out over the network or the serial console.
 * Pin and build the kernel from source (OVMF: done, see `ovmf/`).
@@ -353,18 +354,18 @@ The honest state today. None of these are hidden; most are planned in the phases
 
 | Area | State |
 |---|---|
-| Hardware | Never run in a real SNP guest. configfs-tsm reading and the SNP/TDX report offsets come from the specs. The SNP derived-key ioctl behind `sealing-key` is pinned to the kernel UAPI header by tests but has not been run. Everything else can be developed on any Linux machine with the `insecure-dev` platform (see [`signer/README.md`](signer/README.md)). |
+| Hardware | Runs in SNP guests on a bare-metal AMD EPYC (Milan) host, signing on Hoodi since 1 December 2026: configfs-tsm evidence, the SNP derived key and sealing across reboots and power cuts. One host and one CPU generation so far; TDX is untested. Development needs no hardware: the `insecure-dev` platform runs on any Linux machine (see [`signer/README.md`](signer/README.md)). |
 | End-to-end | `e2e/devnet/` runs a Kurtosis devnet with a 3-of-4 charon cluster where Lighthouse, Teku, Lodestar and Prysm each sign through their own dvtee (insecure-dev). Over two runs: charon accepted every partial signature, every duty type including aggregates reached the chain, DV duties kept working with one node down, and slashing protection held across signer restarts. Runs are manual (about 4 GB of RAM, 15–40 minutes), not in CI. Only the insecure-dev platform has been tested. `e2e/simnet.sh` is a lighter local smoke test on charon's beacon mock. |
-| Attestation verification | `verify-evidence` verifies SNP evidence offline: the AMD chain with the Milan, Genoa and Turin ARKs pinned, the report signature, the VCEK's TCB and chip id, guest policy and VMPL, the binding and the measurement. It is tested with a real Milan report and a real Turin VCEK, but not yet with a live report from our guest. Not checked: AMD's CRL, the configfs-tsm `auxblob` certificate table on a real host, and TDX quote signatures. |
-| Minimum TCB | `sealing-key` mixes a pinned minimum TCB into the SNP key. `verify-evidence --min-tcb` takes the same value and checks the reported and committed TCB against it, component by component. Neither has run on hardware. |
-| Guest image | The 2024 Alpine image is unsafe for keys (see Findings). The mkosi image (`image/`) builds, and builds from two separate checkouts are byte-identical; it has not yet booted on SNP hardware. Keys reach it through a temporary, host-readable first-boot disk. |
-| Anti-rollback | Start floor and horizon from a Roughtime quorum (design choice 5), on by default for public networks. It covers slashing watermarks only, not tombstones or share generations (cluster edits are not built). It depends on outbound UDP to the Roughtime servers, and three of the five defaults must answer. Without a quorum, blocks and attestations stop. Not yet run in the e2e devnet. |
+| Attestation verification | `verify-evidence` verifies SNP evidence offline: the AMD chain with the Milan, Genoa and Turin ARKs pinned, the report signature, the VCEK's TCB and chip id, guest policy and VMPL, the binding and the measurement. It verifies live reports from our guests on a Milan host. Not checked: AMD's CRL, the configfs-tsm `auxblob` certificate table on a real host, and TDX quote signatures. |
+| Minimum TCB | `sealing-key` mixes a pinned minimum TCB into the SNP key. `verify-evidence --min-tcb` takes the same value and checks the reported and committed TCB against it, component by component. Both run on hardware, pinned to the host's current TCB. |
+| Guest image | The 2024 Alpine image is unsafe for keys (see Findings). The mkosi image (`image/`) builds in CI on two runners from separate checkouts, byte-identical, and runs on SNP hardware. Keys reach it through the one-time keymanager import over attested TLS; a host-readable first-boot disk remains for tests. |
+| Anti-rollback | Start floor and horizon from a Roughtime quorum (design choice 5), on by default for public networks. It covers slashing watermarks only, not tombstones or share generations (cluster edits are not built). It depends on outbound UDP to the Roughtime servers, and three of the five defaults must answer. Without a quorum, blocks and attestations stop. Not yet run in the e2e devnet; on Hoodi it holds back signing for about three epochs after every start, as designed. |
 | Cluster edits | Not implemented. Recover, the reshare family with guests, ceremony orders and tombstones are designed in [docs/cluster-edits.md](docs/cluster-edits.md). Watermarks are stored per share pubkey, so a reshare would start them empty until they are keyed by validator. |
 | Forks | Gloas types implemented against consensus-specs v1.7.0-beta.4 and remote-signing-api v1.4.0, checked against the spec tests, go-eth2-client and Web3Signer's examples, and run on a Gloas devnet: Lighthouse, Teku, Lodestar and Prysm each signed every Gloas kind they use through dvtee in a charon cluster, with no rejections, and every PTC vote was included. Gloas is still changing upstream, so each spec release needs re-checking. |
 | Exits | `VOLUNTARY_EXIT` needs a client certificate or token with the `exit` role, and is not rate limited. In a DV each signer holds one share, so an exit needs a threshold of operators to sign. A `knownClients` line without roles still gets `exit`, for compatibility. A signer with neither mTLS nor tokens checks no roles. Exits authorised by a party other than the operators are an open design item. |
 | Operations | No metrics (planned, opt-in) or request-parser fuzzing. |
-| Load | Measured on a dev box only, not in an SNP guest ([docs/load-test.md](docs/load-test.md)): 100 attestations a slot plus the rest of the DV duty mix complete within 1 s, at a 22 ms median. Disk syncs set the tail (bursts up to 1.9 s at 200 a slot on a consumer NVMe), not signing. |
+| Load | Measured on a dev box; not yet repeated in an SNP guest (one guest signs for 110 validators on Hoodi) ([docs/load-test.md](docs/load-test.md)): 100 attestations a slot plus the rest of the DV duty mix complete within 1 s, at a 22 ms median. Disk syncs set the tail (bursts up to 1.9 s at 200 a slot on a consumer NVMe), not signing. |
 | Client auth | Pinned-cert mTLS with roles on the signing listener, bearer tokens with roles (`--auth-token-file`, also accepted as the Basic password from a URL), and an optional public listener for health and evidence. Lodestar can send neither a client certificate nor URL credentials, so a Lodestar signer is protected only by network isolation. Tokens are still provisioned as a file; generating one in the guest and handing it out over the attested channel is planned. |
-| Key import | `serve --keymanager-import` takes shares straight from `charon dkg --keymanager-address` over TLS, once, then the cluster lock (see `signer/README.md`). Tested end to end with charon v1.11.3, not yet in an SNP guest. Shares still pass through the charon process on the host. A DKG inside the guest is the longer-term goal (design choice 1). The older path, keystores read from a provisioning disk, remains for tests. |
+| Key import | `serve --keymanager-import` takes shares straight from `charon dkg --keymanager-address` over TLS, once, then the cluster lock (see `signer/README.md`). Tested end to end with charon v1.11.3, and used in SNP guests on Hoodi to move existing keystores in, with optional EIP-3076 history. Shares still pass through the charon process on the host. A DKG inside the guest is the longer-term goal (design choice 1). The older path, keystores read from a provisioning disk, remains for tests. |
 | Pinned settings | Fee recipients are pinned from the cluster lock (`--cluster-lock`), and the lock itself is pinned on first start. Without a lock (solo use), fee recipients are not checked. Pre-Gloas block fee recipients can't be checked (headers only). Deposits remain a startup flag. |
 | Review | Unaudited, with no external review yet. |

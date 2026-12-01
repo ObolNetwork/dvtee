@@ -47,8 +47,10 @@ flowchart LR
 > **Experimental. Not for mainnet keys.**
 > * The signer runs in charon clusters on devnets with four validator clients, through Electra, Fulu and
 >   Gloas.
-> * The guest image builds reproducibly but **has not booted on SEV-SNP hardware yet**. That's the next
->   milestone, together with a Hoodi run.
+> * Since 1 December 2026 it signs on **Hoodi** from SEV-SNP guests on bare metal, including one node of an Obol
+>   canary cluster with 110 validators (see [On Hoodi](#on-hoodi)).
+> * Threshold recovery (`charon edit recover`) is designed but not built. Until it is, keep an encrypted backup of
+>   each share outside the TEE, for a bricked machine or an image upgrade.
 > * It is unaudited.
 >
 > [ROADMAP.md](ROADMAP.md) has the full status and the [known gaps](ROADMAP.md#known-gaps).
@@ -154,10 +156,25 @@ See [`signer/README.md`](signer/README.md) for every option, the API, mTLS and t
 | [`poc/`](poc/) | The 2024 proof of concept: charon's DKG and stock Web3Signer inside an SNP guest |
 | [`vm-scripts/`](vm-scripts/), [`linux-mainline-sev-src/`](linux-mainline-sev-src/) | The 2024 prototype image, superseded by `image/` and kept for reference. **Not safe for keys** |
 
+## On Hoodi
+
+DVTEE has signed on Hoodi since 1 December 2026, in SEV-SNP guests on a bare-metal AMD EPYC (Milan) host. Every
+guest is attested before it gets a key: AMD chain, expected measurement, minimum TCB and, after import, the cluster
+lock.
+
+| Cluster | Nodes on DVTEE | Validators | Validator client |
+| --- | --- | --- | --- |
+| Obol canary [`canary-hoodi-100-1`](https://hoodi.launchpad.obol.org/cluster/details/?lockHash=0x9c9004864b2b52ff51bec0f16c2f1d31eb3f010115036f821a56801c6336b451) | 1 of 4 (threshold 3) | 110 | Lighthouse |
+| DVTEE test cluster [`DVTEE Hoodi`](https://hoodi.launchpad.obol.org/cluster/details/?lockHash=0xad67b7218d7ed51876a4c8c3c890829c278f66e27ea2f6cfa794a94f25d9c574) | 2 of 4 (threshold 3; the other two on dv-pods) | 1 (in the activation queue) | Lighthouse and Teku |
+
+The canary node moved from Kubernetes into a fresh guest through the one-time keymanager import over attested TLS
+(`serve --keymanager-import`). The signer then refused everything before its start floor and signed from the next
+epoch on.
+
 ## Where it's going
 
-* **Hardware and Hoodi.** A first boot on SEV-SNP hardware, then one operator of a live Hoodi DV signing
-  through the guest.
+* **Mileage and hardening.** Weeks of Hoodi duties through the Gloas fork, fuzzing, differential tests against
+  Web3Signer and hardware fault injection, before mainnet keys.
 * **Keys born in the TEE.** Charon's DKG delivers each share straight into the guest over attested TLS. Later,
   the DKG runs inside the guest.
 * **Cluster edits with guests.** Recover, reshare and replace-operator, ordered by a threshold of operators
