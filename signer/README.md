@@ -329,6 +329,9 @@ validators go offline together.
   cluster's other signers (peer-witness time, planned, see
   [docs/cluster-edits.md](../docs/cluster-edits.md)).
 
+Restarting or upgrading DVTEE guests safely, one per cluster at a time and not during non-finality, is in
+[docs/operations.md](../docs/operations.md).
+
 ## Metrics
 
 `--metrics-listen ADDR` (env `DVTEE_METRICS_LISTEN`) serves Prometheus metrics at `GET /metrics`, over

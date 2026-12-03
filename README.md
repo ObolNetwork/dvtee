@@ -150,7 +150,7 @@ See [`signer/README.md`](signer/README.md) for every option, the API, mTLS and t
 | [`signer/`](signer/) | `dvtee`, the signing service |
 | [`image/`](image/), [`ovmf/`](ovmf/), [`scripts/`](scripts/) | The reproducible guest image, firmware, measurement and launch tooling |
 | [`e2e/`](e2e/) | Devnet and simnet harnesses with charon and real validator clients |
-| [`docs/`](docs/) | [Threat model](docs/threat-model.md), [cluster edits](docs/cluster-edits.md), [load test](docs/load-test.md), [hardware runbook](docs/hardware-runbook.md) |
+| [`docs/`](docs/) | [Threat model](docs/threat-model.md), [cluster edits](docs/cluster-edits.md), [load test](docs/load-test.md), [hardware runbook](docs/hardware-runbook.md), [operations: restarts, upgrades, trusted time](docs/operations.md) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Measured boot and disk sealing |
 | [ROADMAP.md](ROADMAP.md) | Status, design choices, known gaps |
 | [`poc/`](poc/) | The 2024 proof of concept: charon's DKG and stock Web3Signer inside an SNP guest |
