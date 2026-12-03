@@ -16,6 +16,8 @@
 #                 (serial dvtee-prov). Only read on the first boot.
 #   --signer-addr host address forwarded to the guest's signing port 9000
 #   --public-addr host address forwarded to the public port 9001
+#   --metrics-addr host address forwarded to the metrics port 9002 (guests
+#                 provisioned with make-provision-disk.sh -M); off by default
 #                 (health and attestation)
 #   --qmp         QMP socket, to stop the guest (always a power cut: the image
 #                 has no ACPI power-button handling):
@@ -43,6 +45,7 @@ DATA=''
 PROV=''
 SIGNER_ADDR=127.0.0.1:19000
 PUBLIC_ADDR=127.0.0.1:19001
+METRICS_ADDR=''
 SERIAL=''
 QMP=''
 APPEND=''
@@ -57,6 +60,7 @@ while (($#)); do
 	--ovmf) OVMF=$2; shift 2 ;;
 	--signer-addr) SIGNER_ADDR=$2; shift 2 ;;
 	--public-addr) PUBLIC_ADDR=$2; shift 2 ;;
+	--metrics-addr) METRICS_ADDR=$2; shift 2 ;;
 	--serial-log) SERIAL=$2; shift 2 ;;
 	--qmp) QMP=$2; shift 2 ;;
 	--append) APPEND=$2; HAVE_APPEND=1; shift 2 ;;
@@ -68,6 +72,7 @@ done
 hostport() { [[ $1 =~ ^([0-9.]+):([0-9]+)$ ]] || { echo "bad address $1 (want IP:PORT)" >&2; exit 2; }; }
 hostport "$SIGNER_ADDR"
 hostport "$PUBLIC_ADDR"
+[[ -z $METRICS_ADDR ]] || hostport "$METRICS_ADDR"
 
 VIRTIO=disable-legacy=on,iommu_platform=true
 # shellcheck disable=SC2054 # commas are QEMU option syntax
@@ -87,7 +92,7 @@ cmd=(
 )
 [[ -z $HAVE_APPEND ]] || cmd+=(-append "$APPEND")
 cmd+=(
-	-netdev "user,id=net0,ipv6=off,hostfwd=tcp:$SIGNER_ADDR-:9000,hostfwd=tcp:$PUBLIC_ADDR-:9001"
+	-netdev "user,id=net0,ipv6=off,hostfwd=tcp:$SIGNER_ADDR-:9000,hostfwd=tcp:$PUBLIC_ADDR-:9001${METRICS_ADDR:+,hostfwd=tcp:$METRICS_ADDR-:9002}"
 	-device "virtio-net-pci,netdev=net0,$VIRTIO,romfile="
 	-drive "if=none,id=root,file=$IMAGE,format=raw,readonly=on"
 	-device "virtio-blk-pci,drive=root,serial=dvtee-root,$VIRTIO"

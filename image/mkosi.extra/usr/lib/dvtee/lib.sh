@@ -11,7 +11,7 @@
 DVTEE_DATA=${DVTEE_DATA:-/var/lib/dvtee}
 
 # Every path the provisioning archive may contain.
-DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import))$'
+DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|metrics))$'
 
 dvtee_fail() {
 	echo "dvtee: $*" >&2
@@ -55,6 +55,19 @@ dvtee_check_text() {
 	! LC_ALL=C grep -q '[^[:print:][:space:]]' "$f" || { dvtee_fail "$f is not plain text"; return 1; }
 }
 
+# Roughtime servers ($1): one BASE64KEY@host:port per line, 1 to 16 lines.
+# The key is 32 bytes of standard base64; the signer parses each fully.
+dvtee_check_roughtime_servers() {
+	local f=$1 line n=0
+	dvtee_check_text "$f" 4096 || return 1
+	while IFS= read -r line || [[ -n $line ]]; do
+		[[ $line =~ ^[A-Za-z0-9+/]{43}=@[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$ ]] \
+			|| { dvtee_fail "$f: invalid server line (want BASE64KEY@host:port)"; return 1; }
+		n=$((n + 1))
+	done <"$f"
+	((n >= 1 && n <= 16)) || { dvtee_fail "$f must list 1 to 16 servers"; return 1; }
+}
+
 # Validates a data dir layout ($1): config/ and validator_keys/.
 dvtee_check_config() {
 	local d=$1 c=$1/config k=$1/validator_keys net f n=0
@@ -82,6 +95,16 @@ dvtee_check_config() {
 	fi
 	if [[ -e $c/log-level ]]; then
 		dvtee_check_line "$c/log-level" '^(info|debug)$' 8 || return 1
+	fi
+	if [[ -e $c/roughtime-servers ]]; then
+		dvtee_check_roughtime_servers "$c/roughtime-servers" || return 1
+	fi
+	if [[ -e $c/roughtime-quorum ]]; then
+		# The signer checks it against the server count (and >= 2 on public networks).
+		dvtee_check_line "$c/roughtime-quorum" '^[1-9][0-9]?$' 4 || return 1
+	fi
+	if [[ -e $c/metrics ]]; then
+		dvtee_check_line "$c/metrics" '^on$' 4 || return 1
 	fi
 	if [[ -e $c/keymanager-import ]]; then
 		dvtee_check_line "$c/keymanager-import" '^on$' 4 || return 1
@@ -137,6 +160,18 @@ dvtee_build_args() {
 	fi
 	if [[ -e $c/keymanager-import ]]; then
 		DVTEE_ARGS+=(--keymanager-import)
+	fi
+	if [[ -e $c/roughtime-servers ]]; then
+		local server
+		while IFS= read -r server || [[ -n $server ]]; do
+			DVTEE_ARGS+=(--roughtime-server "$server")
+		done <"$c/roughtime-servers"
+	fi
+	if [[ -e $c/roughtime-quorum ]]; then
+		DVTEE_ARGS+=(--roughtime-quorum "$(<"$c/roughtime-quorum")")
+	fi
+	if [[ -e $c/metrics ]]; then
+		DVTEE_ARGS+=(--metrics-listen 0.0.0.0:9002)
 	fi
 	DVTEE_LOG=dvtee=info,tower_http=warn
 	if [[ -e $c/log-level && $(<"$c/log-level") == debug ]]; then

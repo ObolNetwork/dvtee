@@ -399,6 +399,7 @@ fn app_with_clock(
         roles: None,
         tokens: None,
         clock,
+        metrics: Default::default(),
     };
     router(Arc::new(state))
 }
@@ -632,7 +633,9 @@ async fn client_roles() {
         roles: Some(roles),
         tokens: None,
         clock: None,
+        metrics: Default::default(),
     };
+    let metrics = state.metrics.clone();
     let app = router(Arc::new(state));
 
     let send = |client: Option<[u8; 32]>, name: &str| {
@@ -665,6 +668,18 @@ async fn client_roles() {
     assert_eq!(send(Some(legacy), "voluntary_exit").await, StatusCode::OK);
     // Nobody was granted deposits.
     assert_eq!(send(Some(legacy), "deposit").await, StatusCode::FORBIDDEN);
+
+    // The metrics saw each outcome, by request type.
+    let out = metrics.render();
+    for want in [
+        "dvtee_sign_requests_total{type=\"attestation\",result=\"forbidden\"} 3",
+        "dvtee_sign_requests_total{type=\"attestation\",result=\"signed\"} 1",
+        "dvtee_sign_requests_total{type=\"voluntary_exit\",result=\"signed\"} 2",
+        "dvtee_sign_requests_total{type=\"deposit\",result=\"forbidden\"} 1",
+        "dvtee_sign_duration_seconds_count{type=\"attestation\"} 1",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in\n{out}");
+    }
 }
 
 /// Bearer tokens: required on /api/v1/eth2/*, accepted as Bearer or as the
@@ -693,6 +708,7 @@ async fn auth_tokens() {
         roles: None,
         tokens: Some(Tokens::load(&file).unwrap()),
         clock: None,
+        metrics: Default::default(),
     };
     let app = router(Arc::new(state));
 

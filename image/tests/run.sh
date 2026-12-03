@@ -241,6 +241,23 @@ check "start: import token file" grep -q -- "--auth-token-file $PSTATE/data/conf
 cp "$KEYS"/keystore-0.* "$PSTATE/data/validator_keys/"
 check "start: runs after an import" run_start
 
+# This operator's own Roughtime servers and quorum, and metrics on.
+prov_env roughtime
+RT1='AW5uAoTSTDfG5NfY1bTh08GUnOqlRb+HVhbJ3ODJvsE=@roughtime.int08h.com:2002'
+RT2='S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI=@roughtime.se:2002'
+RT3='iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA=@time.txryan.com:2002'
+printf '%s\n' "$RT1" "$RT2" "$RT3" >"$T/roughtime-servers.txt"
+check "make-provision-disk: roughtime servers, quorum and metrics" \
+	"$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -n hoodi -R "$T/roughtime-servers.txt" -Q 2 -M
+check "provision: roughtime and metrics disk accepted" run_provision "$PSTATE/prov.img"
+check "start: runs (roughtime)" run_start
+args=$(tr '\n' ' ' <"$PSTATE/serve-args" 2>/dev/null)
+check "start: each roughtime server" grep -q -- "--roughtime-server $RT1 --roughtime-server $RT2 --roughtime-server $RT3" <<<"$args"
+check "start: roughtime quorum" grep -q -- '--roughtime-quorum 2' <<<"$args"
+check "start: metrics listener" grep -q -- '--metrics-listen 0.0.0.0:9002' <<<"$args"
+check "make-provision-disk: bad roughtime line refused" fails "$MKDISK" -o "$PSTATE/x.img" -k "$KEYS" -n hoodi -R "$T/import-tokens.txt"
+check "make-provision-disk: bad quorum refused" fails "$MKDISK" -o "$PSTATE/x.img" -k "$KEYS" -n hoodi -Q 0
+
 # Hostile archives: each must be rejected and leave no marker.
 reject() { # description, archive
 	prov_env "r$RANDOM"
@@ -253,6 +270,9 @@ good_tree() { # a valid layout in $1
 }
 
 d=$T/h-symlink; good_tree "$d"; ln -s /etc/shadow "$d/config/knownClients.txt"
+tar_of "$d" "$T/symlink.tar" validator_keys config
+reject "a symlink" "$T/symlink.tar"
+
 d=$T/h-importkeys; good_tree "$d"; echo on >"$d/config/keymanager-import"; echo "charon $(printf 'c%.0s' {1..40}) import" >"$d/config/tokens.txt"
 tar_of "$d" "$T/importkeys.tar" validator_keys config
 reject "keymanager-import with keystores on the disk" "$T/importkeys.tar"
@@ -260,8 +280,24 @@ d=$T/h-importnotoken; mkdir -p "$d/validator_keys" "$d/config"; echo hoodi >"$d/
 tar_of "$d" "$T/importnotoken.tar" validator_keys config
 reject "keymanager-import without an import token" "$T/importnotoken.tar"
 
-tar_of "$d" "$T/symlink.tar" validator_keys config
-reject "a symlink" "$T/symlink.tar"
+d=$T/h-rtflag; good_tree "$d"; printf '%s\n' "$RT1 --anti-rollback=false" >"$d/config/roughtime-servers"
+tar_of "$d" "$T/rtflag.tar" validator_keys config
+reject "a roughtime line carrying a flag" "$T/rtflag.tar"
+d=$T/h-rtkey; good_tree "$d"; echo 'c2hvcnQ=@roughtime.se:2002' >"$d/config/roughtime-servers"
+tar_of "$d" "$T/rtkey.tar" validator_keys config
+reject "a roughtime key that is not 32 bytes" "$T/rtkey.tar"
+d=$T/h-rtmany; good_tree "$d"; for _ in $(seq 17); do echo "$RT2"; done >"$d/config/roughtime-servers"
+tar_of "$d" "$T/rtmany.tar" validator_keys config
+reject "more than 16 roughtime servers" "$T/rtmany.tar"
+d=$T/h-rtempty; good_tree "$d"; : >"$d/config/roughtime-servers"
+tar_of "$d" "$T/rtempty.tar" validator_keys config
+reject "an empty roughtime server list" "$T/rtempty.tar"
+d=$T/h-rtq; good_tree "$d"; echo '3 --anti-rollback=false' >"$d/config/roughtime-quorum"
+tar_of "$d" "$T/rtq.tar" validator_keys config
+reject "an invalid roughtime quorum" "$T/rtq.tar"
+d=$T/h-metrics; good_tree "$d"; echo '0.0.0.0:9000' >"$d/config/metrics"
+tar_of "$d" "$T/metrics.tar" validator_keys config
+reject "a metrics setting other than on" "$T/metrics.tar"
 
 d=$T/h-hardlink; good_tree "$d"; ln "$d/config/network" "$d/config/knownClients.txt"
 tar_of "$d" "$T/hardlink.tar" validator_keys config

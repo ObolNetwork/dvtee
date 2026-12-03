@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::anti_rollback::TrustedClock;
 use crate::auth::{TokenRoles, Tokens};
 use crate::keystore::SecretKey;
+use crate::metrics::Metrics;
 use crate::network::Network;
 use crate::pins::Pins;
 use crate::platform::{Platform, PlatformError};
@@ -40,6 +41,8 @@ pub struct AppState {
     pub tokens: Option<Tokens>,
     /// Start floor and horizon from trusted time; `None` when disabled.
     pub clock: Option<Arc<TrustedClock>>,
+    /// Request counters and latency, served by `--metrics-listen`.
+    pub metrics: Arc<Metrics>,
 }
 
 /// The role a request needs.
@@ -123,13 +126,17 @@ async fn sign(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let started = std::time::Instant::now();
+    let m = &st.metrics;
     let Some(pubkey) = parse_pubkey(&identifier) else {
+        m.request("unknown", "bad_request");
         return error(
             StatusCode::BAD_REQUEST,
             "identifier must be a 0x-prefixed BLS public key",
         );
     };
     if !st.keys.contains_key(&pubkey) {
+        m.request("unknown", "not_found");
         return error(StatusCode::NOT_FOUND, "public key not found");
     }
 
@@ -138,9 +145,11 @@ async fn sign(
         Err(e) => {
             let msg = format!("invalid request body: {e}");
             tracing::warn!(pubkey = %identifier, error = %msg, "rejected sign request");
+            m.request("unknown", "bad_request");
             return error(StatusCode::BAD_REQUEST, msg);
         }
     };
+    let kind = req.body.type_name();
 
     // Every configured credential must grant the request's role.
     let role = required_role(&req.body);
@@ -163,6 +172,7 @@ async fn sign(
             role.name()
         );
         tracing::warn!(pubkey = %identifier, error = %msg, "rejected sign request");
+        m.request(kind, "forbidden");
         return error(StatusCode::FORBIDDEN, msg);
     }
 
@@ -170,17 +180,21 @@ async fn sign(
         && let Err(e) = pins.check(&pubkey, &req.body)
     {
         tracing::warn!(pubkey = %identifier, status = %StatusCode::FORBIDDEN, error = %e, "rejected sign request");
+        m.request(kind, "forbidden");
         return error(StatusCode::FORBIDDEN, e.to_string());
     }
 
     let prepared = match signing::prepare(&req, &st.network, &st.policy) {
         Ok(p) => p,
         Err(e) => {
-            let status = match e {
-                PrepareError::Forbidden(_) | PrepareError::Refused(_) => StatusCode::FORBIDDEN,
-                _ => StatusCode::BAD_REQUEST,
+            let (status, result) = match e {
+                PrepareError::Forbidden(_) | PrepareError::Refused(_) => {
+                    (StatusCode::FORBIDDEN, "forbidden")
+                }
+                _ => (StatusCode::BAD_REQUEST, "bad_request"),
             };
             tracing::warn!(pubkey = %identifier, %status, error = %e, "rejected sign request");
+            m.request(kind, result);
             return error(status, e.to_string());
         }
     };
@@ -195,6 +209,7 @@ async fn sign(
             StatusCode::PRECONDITION_FAILED
         };
         tracing::warn!(pubkey = %identifier, %status, error = %e, "refused to sign");
+        m.request(kind, e.reason());
         return error(status, e.to_string());
     }
 
@@ -210,18 +225,25 @@ async fn sign(
     })
     .await;
 
-    let (kind, signature) = match result {
+    let (prepared_kind, signature) = match result {
         Ok(Ok(v)) => v,
         Ok(Err(e @ SlashingError::Violation(_))) => {
             tracing::warn!(pubkey = %identifier, error = %e, "refused to sign");
+            m.request(kind, "refused_slashing");
             return error(StatusCode::PRECONDITION_FAILED, e.to_string());
         }
         Ok(Err(e)) => {
             tracing::error!(error = %e, "slashing protection database failure");
+            m.request(kind, "error");
             return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => {
+            m.request(kind, "error");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
     };
+    m.signed(kind, started.elapsed());
+    let kind = prepared_kind;
 
     tracing::debug!(pubkey = %identifier, kind, "signed");
     let sig = format!("0x{}", hex::encode(signature));

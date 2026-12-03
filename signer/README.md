@@ -287,9 +287,15 @@ makes that harmless using time instead of the disk (ROADMAP design choice 5). Wi
 * **Trusted time.** Roughtime: signed, nonce-bound timestamps from servers with pinned keys. Each
   server is queried every quarter epoch, and `--roughtime-quorum` (default 3) of them must agree
   within `--roughtime-tolerance` seconds (default 10). Until the first quorum answers, blocks and
-  attestations get 503. The guest's own clock only expires a reading after three quarters of an
-  epoch; it never moves the horizon forward. If the quorum stays unreachable, blocks and attestations
-  stop (503) until it answers again.
+  attestations get 503. The guest's own clock never moves the horizon forward; it only expires a
+  reading after `k + 1` epochs, by which time its horizon has passed anyway.
+* **What a Roughtime outage costs.** If the quorum becomes unreachable, signing goes on up to the
+  horizon of the last reading: to the end of epoch `epoch(last reading) + k`, so between `k` and `k + 1`
+  epochs (6.4 to 12.8 minutes on mainnet with `k = 1`). After that, blocks and attestations are
+  refused (412 past the horizon, then 503 once the reading expires) until the quorum answers again.
+  The floor doesn't move, so signing resumes from the next reading without a new start-floor wait.
+  Safety doesn't depend on how old a reading is: an old reading only allows epochs that are already
+  in the past, and every later start's floor is above them.
 * **Servers.** By default five independent operators: Cloudflare, int08h, roughtime.se, txryan.com
   and Sturdy Statistics. Replace them with `--roughtime-server BASE64KEY@host:port` (repeat or
   comma-separate). Draft-11 servers (Cloudflare) and draft-12-to-19 servers are supported. The guest
@@ -302,6 +308,58 @@ makes that harmless using time instead of the disk (ROADMAP design choice 5). Wi
   `SLOT_DURATION_MS` or `SECONDS_PER_SLOT`.
 * **Live check.** `cargo test --lib live_roughtime -- --ignored --nocapture` queries the default
   servers and verifies every response.
+
+### Spreading trusted time across a cluster
+
+Every signer that keeps the default list reads time from the same five servers. If three of them are
+unreachable for longer than the horizon allows, every such signer stops signing blocks and attestations
+at the same moment. In a cluster where DVTEE holds enough shares that the threshold needs it, the
+validators go offline together.
+
+* **Use different lists.** The operators in one cluster shouldn't all use the default list. Each
+  should configure their own `--roughtime-server` list and `--roughtime-quorum` (in a guest:
+  `scripts/make-provision-disk.sh -R servers.txt -Q n`), so that no set of `quorum` servers is shared
+  by everyone. A longer list with the same quorum also helps: safety needs fewer than `quorum` liars,
+  whatever the length, while liveness needs only `quorum` answers.
+* **Use different network paths.** Different servers behind one provider, region or upstream can
+  still fail together.
+* **Watch it.** `dvtee_roughtime_server_up` and `dvtee_roughtime_agreeing` (see Metrics) show a
+  quorum thinning out before signing stops.
+* **The structural fix** is a second time source that doesn't depend on Roughtime: timestamps from the
+  cluster's other signers (peer-witness time, planned, see
+  [docs/cluster-edits.md](../docs/cluster-edits.md)).
+
+Restarting or upgrading DVTEE guests safely, one per cluster at a time and not during non-finality, is in
+[docs/operations.md](../docs/operations.md).
+
+## Metrics
+
+`--metrics-listen ADDR` (env `DVTEE_METRICS_LISTEN`) serves Prometheus metrics at `GET /metrics`, over
+plain HTTP, on a listener of its own. It is off by default and must be a different address from the
+signing and public listeners. Labels carry request types, results and Roughtime server addresses,
+never keys, pubkeys or tokens. It is not served in keymanager import mode. In a guest, provision with
+`make-provision-disk.sh -M` (the guest listens on port 9002) and forward it with
+`launch-snp-guest.sh --metrics-addr 127.0.0.1:PORT`.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `dvtee_build_info{version,network,platform}` | gauge | Always 1 |
+| `dvtee_keys` | gauge | Keys loaded |
+| `dvtee_sign_requests_total{type,result}` | counter | Sign requests. `type` is the request type in lower case (`unknown` before the body parses); `result` is `signed`, `bad_request`, `not_found`, `forbidden`, `refused_slashing`, `refused_floor`, `refused_horizon`, `refused_source`, `not_ready`, `stale` or `error`. Requests refused by the token check before the handler aren't counted |
+| `dvtee_sign_duration_seconds{type}` | histogram | Request to signature, for signed requests (buckets 1 ms to 5 s) |
+| `dvtee_start_floor_epoch` | gauge | Blocks and attestations up to this epoch are refused |
+| `dvtee_horizon_epoch` | gauge | Highest epoch signable on the last trusted reading |
+| `dvtee_trusted_time_age_seconds` | gauge | Guest time since the last quorum reading |
+| `dvtee_trusted_time_ok` | gauge | 1 while the last reading is set and not expired |
+| `dvtee_roughtime_quorum` | gauge | Servers that must agree |
+| `dvtee_roughtime_agreeing` | gauge | Servers in the last measurement's agreeing set (0 without a quorum) |
+| `dvtee_roughtime_measurements_total{result}` | counter | Measurements, `ok` or `failed` |
+| `dvtee_roughtime_server_up{server}` | gauge | 1 if the server's last answer verified |
+| `dvtee_roughtime_server_rtt_seconds{server}` | gauge | Round trip of its last verified answer |
+
+The anti-rollback metrics appear only when anti-rollback is on. For a restart or an image upgrade,
+the signer is back once `dvtee_sign_requests_total{result="signed"}` rises for blocks or attestations,
+which needs the current epoch to be past `dvtee_start_floor_epoch`.
 
 ## Tests
 

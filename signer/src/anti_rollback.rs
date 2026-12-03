@@ -16,8 +16,13 @@
 //! - **Horizon.** Never sign a block or attestation for an epoch after
 //!   `epoch(earliest) + k`. The horizon only moves with new readings, never
 //!   with the guest's own clock, which the host controls. The guest clock
-//!   only expires a reading after `max_age`, which stops slashable signing
-//!   when the quorum is unreachable (liveness only).
+//!   only expires a reading after `max_age` (liveness only: safety rests on
+//!   the floor and the horizon, see below). The signer sets `max_age` to
+//!   `k + 1` epochs, by which time the horizon has passed anyway, so a
+//!   reading stays usable for as long as the horizon allows: when the
+//!   quorum becomes unreachable, signing continues until the end of epoch
+//!   `epoch(earliest) + k`, between `k` and `k + 1` epochs after the last
+//!   reading, then stops until the quorum answers again.
 //! - **Floor.** On the first reading after start,
 //!   `floor = epoch(latest) + k + 1`. Refuse blocks up to the floor epoch's
 //!   last slot, attestations with target <= floor, and attestations with
@@ -32,6 +37,9 @@
 //! finalizing chain the source rule costs nothing extra; during
 //! non-finality after a restart it holds attestations back until finality
 //! catches up.
+//!
+//! The argument uses no guest-clock time and no reading's age: an old
+//! reading only bounds signing to an epoch that is already in the past.
 //!
 //! Nothing is persisted: the floor is recomputed from time on every start.
 
@@ -217,10 +225,33 @@ fn fresh_nonce(rng: &dyn SecureRandom) -> Result<[u8; 32], String> {
         .map_err(|_| "no randomness".to_string())
 }
 
+/// Called with every measurement, e.g. to export it as metrics.
+pub type Observer = Arc<dyn Fn(&Measurement) + Send + Sync>;
+
+/// One server's answer in a measurement: the round trip of a verified
+/// reading, or why there was none.
+#[derive(Clone, Debug)]
+pub struct ServerOutcome {
+    pub address: String,
+    pub result: Result<Duration, String>,
+}
+
+/// The quorum's bounds, and what each server answered.
+#[derive(Clone, Debug)]
+pub struct Measurement {
+    pub bounds: Result<Bounds, String>,
+    pub servers: Vec<ServerOutcome>,
+}
+
 /// Queries every server in parallel and returns the quorum's bounds.
 pub fn measure(settings: &Settings, transport: &dyn Transport) -> Result<Bounds, String> {
+    measure_detailed(settings, transport).bounds
+}
+
+/// As [`measure`], with each server's outcome.
+pub fn measure_detailed(settings: &Settings, transport: &dyn Transport) -> Measurement {
     let rng = SystemRandom::new();
-    let results: Vec<Result<roughtime::Reading, String>> = std::thread::scope(|s| {
+    let results: Vec<Result<(roughtime::Reading, Duration), String>> = std::thread::scope(|s| {
         let handles: Vec<_> = settings
             .servers
             .iter()
@@ -229,10 +260,13 @@ pub fn measure(settings: &Settings, transport: &dyn Transport) -> Result<Bounds,
                 s.spawn(move || {
                     let nonce = fresh_nonce(rng)?;
                     let req = roughtime::request(&nonce, &server.public_key);
+                    let sent = Instant::now();
                     let resp = transport
                         .exchange(server, &req, settings.timeout)
                         .map_err(|e| format!("{}: {e}", server.address))?;
+                    let rtt = sent.elapsed();
                     roughtime::verify(&req, &nonce, &resp, &server.public_key)
+                        .map(|r| (r, rtt))
                         .map_err(|e| format!("{}: {e}", server.address))
                 })
             })
@@ -244,20 +278,32 @@ pub fn measure(settings: &Settings, transport: &dyn Transport) -> Result<Bounds,
     });
 
     let mut readings = Vec::new();
-    for r in results {
-        match r {
-            Ok(r) => readings.push(r),
-            Err(e) => tracing::debug!(error = %e, "roughtime query failed"),
-        }
+    let mut servers = Vec::with_capacity(results.len());
+    for (server, r) in settings.servers.iter().zip(results) {
+        let result = match r {
+            Ok((r, rtt)) => {
+                readings.push(r);
+                Ok(rtt)
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "roughtime query failed");
+                Err(e)
+            }
+        };
+        servers.push(ServerOutcome {
+            address: server.address.clone(),
+            result,
+        });
     }
-    agree(&readings, settings.quorum, settings.tolerance).ok_or_else(|| {
+    let bounds = agree(&readings, settings.quorum, settings.tolerance).ok_or_else(|| {
         format!(
             "no {} of {} roughtime servers agree ({} verified responses)",
             settings.quorum,
             settings.servers.len(),
             readings.len()
         )
-    })
+    });
+    Measurement { bounds, servers }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -266,14 +312,40 @@ pub enum Refusal {
     NotReady,
     #[error("anti-rollback: trusted time is stale (roughtime quorum unreachable)")]
     Stale,
-    #[error("anti-rollback: {0}")]
-    Refused(String),
+    #[error("anti-rollback: {what} epoch {epoch} is not after the start floor {floor}")]
+    Floor {
+        what: &'static str,
+        epoch: u64,
+        floor: u64,
+    },
+    #[error(
+        "anti-rollback: attestation source epoch {source_epoch} is before {} (start floor {floor})",
+        floor - 1
+    )]
+    Source { source_epoch: u64, floor: u64 },
+    #[error("anti-rollback: {what} epoch {epoch} is after the trusted-time horizon {horizon}")]
+    Horizon {
+        what: &'static str,
+        epoch: u64,
+        horizon: u64,
+    },
 }
 
 impl Refusal {
     /// Waiting for time is temporary; floor and horizon refusals are final.
     pub fn is_temporary(&self) -> bool {
         matches!(self, Refusal::NotReady | Refusal::Stale)
+    }
+
+    /// A short name for metrics.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Refusal::NotReady => "not_ready",
+            Refusal::Stale => "stale",
+            Refusal::Floor { .. } => "refused_floor",
+            Refusal::Source { .. } => "refused_source",
+            Refusal::Horizon { .. } => "refused_horizon",
+        }
     }
 }
 
@@ -359,6 +431,27 @@ impl TrustedClock {
         ((self.now)().saturating_sub(st.at) <= self.max_age).then(|| self.epoch(st.earliest))
     }
 
+    /// The highest epoch signable now, `epoch(earliest) + k`, once the floor
+    /// is set. For metrics.
+    pub fn horizon_epoch(&self) -> Option<u64> {
+        let st = self.state.lock().expect("lock poisoned");
+        st.floor?;
+        Some(self.epoch(st.earliest).saturating_add(self.k))
+    }
+
+    /// Guest time since the last quorum reading, once there is one.
+    pub fn reading_age(&self) -> Option<Duration> {
+        let st = self.state.lock().expect("lock poisoned");
+        st.floor?;
+        Some((self.now)().saturating_sub(st.at))
+    }
+
+    /// Whether the last reading is set and not yet expired.
+    pub fn is_fresh(&self) -> bool {
+        let st = self.state.lock().expect("lock poisoned");
+        st.floor.is_some() && (self.now)().saturating_sub(st.at) <= self.max_age
+    }
+
     /// Whether a slashable message may be signed now. Non-slashable checks
     /// always pass.
     pub fn check(&self, check: &SlashingCheck) -> Result<(), Refusal> {
@@ -373,23 +466,23 @@ impl TrustedClock {
             return Err(Refusal::Stale);
         }
         if epoch <= floor {
-            return Err(Refusal::Refused(format!(
-                "{what} epoch {epoch} is not after the start floor {floor}"
-            )));
+            return Err(Refusal::Floor { what, epoch, floor });
         }
         if let SlashingCheck::Attestation { source, .. } = *check
             && source < floor - 1
         {
-            return Err(Refusal::Refused(format!(
-                "attestation source epoch {source} is before {} (start floor {floor})",
-                floor - 1
-            )));
+            return Err(Refusal::Source {
+                source_epoch: source,
+                floor,
+            });
         }
         let horizon = self.epoch(st.earliest).saturating_add(self.k);
         if epoch > horizon {
-            return Err(Refusal::Refused(format!(
-                "{what} epoch {epoch} is after the trusted-time horizon {horizon}"
-            )));
+            return Err(Refusal::Horizon {
+                what,
+                epoch,
+                horizon,
+            });
         }
         Ok(())
     }
@@ -402,13 +495,18 @@ pub fn spawn(
     settings: Settings,
     transport: Arc<dyn Transport>,
     refresh: Duration,
+    observe: Option<Observer>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("roughtime".into())
         .spawn(move || {
             let mut backoff = Duration::from_secs(1);
             loop {
-                match measure(&settings, transport.as_ref()) {
+                let m = measure_detailed(&settings, transport.as_ref());
+                if let Some(observe) = &observe {
+                    observe(&m);
+                }
+                match m.bounds {
                     Ok(b) => {
                         let first = clock.floor_epoch().is_none();
                         let floor = clock.update(b);
@@ -529,11 +627,12 @@ mod tests {
         }
     }
 
-    /// A clock with a manual monotonic time.
+    /// A clock with a manual monotonic time and the signer's max_age,
+    /// k + 1 epochs.
     fn clock(k: u64) -> (Arc<AtomicU64>, TrustedClock) {
         let ms = Arc::new(AtomicU64::new(0));
         let m = ms.clone();
-        let c = TrustedClock::new(&hoodi(), k, Duration::from_secs(288), move || {
+        let c = TrustedClock::new(&hoodi(), k, Duration::from_secs(384 * (k + 1)), move || {
             Duration::from_millis(m.load(Ordering::SeqCst))
         })
         .unwrap();
@@ -649,12 +748,126 @@ mod tests {
 
         // The quorum goes away: the reading expires after max_age of guest
         // time, and signing stops.
-        ms.store(250_000 + 288_000, Ordering::SeqCst);
+        ms.store(250_000 + 768_000, Ordering::SeqCst);
         assert_eq!(c.check(&att(1002, 1003)), Ok(()));
-        ms.store(250_000 + 288_001, Ordering::SeqCst);
+        ms.store(250_000 + 768_001, Ordering::SeqCst);
         assert_eq!(c.check(&att(1002, 1003)), Err(Refusal::Stale));
         assert!(c.check(&att(1002, 1003)).unwrap_err().is_temporary());
         assert_eq!(c.check(&payload), Ok(()));
+    }
+
+    /// Every server goes silent at once (a shared outage). Signing goes on
+    /// up to the horizon of the last reading, stops after it, and resumes
+    /// when the quorum answers again. The floor never moves.
+    #[test]
+    fn quorum_outage_signs_until_the_horizon() {
+        let fakes = Fakes::new(5);
+        let (ms, c) = clock(1);
+        fakes.set_all(time_of_epoch(1000) + 100);
+        c.update(measure(&fakes.settings(3), &fakes).unwrap());
+        assert_eq!(c.floor_epoch(), Some(1002));
+
+        // Last good reading 30 s into epoch 1003: horizon 1004.
+        let last = time_of_epoch(1003) + 30;
+        fakes.set_all(last);
+        ms.store(1_000_000, Ordering::SeqCst);
+        c.update(measure(&fakes.settings(3), &fakes).unwrap());
+        assert_eq!(c.horizon_epoch(), Some(1004));
+
+        for i in 0..5 {
+            fakes.set(i, None);
+        }
+        let m = measure_detailed(&fakes.settings(3), &fakes);
+        assert!(m.bounds.is_err());
+        assert!(m.servers.iter().all(|s| s.result.is_err()));
+
+        // Rest of epoch 1003, then all of epoch 1004 (until 738 s after the
+        // reading): still signing, current target and the next one.
+        ms.store(1_000_000 + 300_000, Ordering::SeqCst);
+        assert_eq!(c.check(&att(1002, 1003)), Ok(()));
+        ms.store(1_000_000 + 700_000, Ordering::SeqCst);
+        assert_eq!(c.check(&att(1003, 1004)), Ok(()));
+        assert_eq!(c.check(&block(1004 * 32 + 31)), Ok(()));
+        assert!(c.is_fresh());
+        // Epoch 1005 is past the horizon, whatever the guest clock says.
+        assert_eq!(
+            c.check(&att(1004, 1005)),
+            Err(Refusal::Horizon {
+                what: "attestation target",
+                epoch: 1005,
+                horizon: 1004
+            })
+        );
+        // Two epochs of guest time later the reading expires too.
+        ms.store(1_000_000 + 768_001, Ordering::SeqCst);
+        assert_eq!(c.check(&att(1003, 1004)), Err(Refusal::Stale));
+        assert!(!c.is_fresh());
+
+        // The quorum is back, in epoch 1006.
+        fakes.set_all(time_of_epoch(1006) + 5);
+        ms.store(1_000_000 + 1_200_000, Ordering::SeqCst);
+        c.update(measure(&fakes.settings(3), &fakes).unwrap());
+        assert_eq!(c.check(&att(1005, 1006)), Ok(()));
+        assert_eq!(c.floor_epoch(), Some(1002));
+        assert_eq!(c.reading_age(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn measurement_reports_each_server() {
+        let fakes = Fakes::new(4);
+        fakes.set_all(time_of_epoch(1000));
+        fakes.set(2, None);
+        let m = measure_detailed(&fakes.settings(3), &fakes);
+        assert_eq!(m.bounds.unwrap().agreeing, 3);
+        let up: Vec<_> = m
+            .servers
+            .iter()
+            .map(|s| (s.address.as_str(), s.result.is_ok()))
+            .collect();
+        assert_eq!(
+            up,
+            [
+                ("fake0:2002", true),
+                ("fake1:2002", true),
+                ("fake2:2002", false),
+                ("fake3:2002", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn refusal_text_and_reasons() {
+        let r = Refusal::Floor {
+            what: "attestation target",
+            epoch: 5,
+            floor: 6,
+        };
+        assert_eq!(
+            r.to_string(),
+            "anti-rollback: attestation target epoch 5 is not after the start floor 6"
+        );
+        assert_eq!(r.reason(), "refused_floor");
+        let r = Refusal::Source {
+            source_epoch: 3,
+            floor: 6,
+        };
+        assert_eq!(
+            r.to_string(),
+            "anti-rollback: attestation source epoch 3 is before 5 (start floor 6)"
+        );
+        assert_eq!(r.reason(), "refused_source");
+        let r = Refusal::Horizon {
+            what: "block",
+            epoch: 9,
+            horizon: 8,
+        };
+        assert_eq!(
+            r.to_string(),
+            "anti-rollback: block epoch 9 is after the trusted-time horizon 8"
+        );
+        assert_eq!(r.reason(), "refused_horizon");
+        assert_eq!(Refusal::Stale.reason(), "stale");
+        assert_eq!(Refusal::NotReady.reason(), "not_ready");
     }
 
     #[test]

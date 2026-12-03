@@ -10,7 +10,13 @@
 #   scripts/make-provision-disk.sh -o prov.img -k validator_keys/ \
 #       -c config.yaml -g 0x<genesis validators root> [-s localhost,127.0.0.1] \
 #       [-K knownClients.txt] [-L cluster-lock.json] [-T tokens.txt] [-l debug]
+#       [-R roughtime-servers.txt] [-Q quorum] [-M]
 #   scripts/make-provision-disk.sh -o prov.img -I -n hoodi -T tokens.txt [-s ...] [-K ...]
+#
+# -R: this operator's own Roughtime servers, one BASE64KEY@host:port per line
+# (1 to 16), instead of the defaults; -Q: how many must agree. Operators in
+# one cluster should not all use the same list (see signer/README.md).
+# -M: serve metrics on the guest's port 9002 (launch-snp-guest.sh --metrics-addr).
 #
 # -I (keymanager import): no keys on this disk. The guest starts with none and
 # takes them from `charon dkg --keymanager-address`, then the cluster lock;
@@ -22,7 +28,8 @@ set -euo pipefail
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" >&2; exit 2; }
 
 out='' keys='' import='' net='' cfg='' gvr='' sans='' known='' lock='' tokens='' level=''
-while getopts o:k:In:c:g:s:K:L:T:l:h opt; do
+rservers='' rquorum='' metrics=''
+while getopts o:k:In:c:g:s:K:L:T:l:R:Q:Mh opt; do
 	case $opt in
 	o) out=$OPTARG ;;
 	k) keys=$OPTARG ;;
@@ -35,6 +42,9 @@ while getopts o:k:In:c:g:s:K:L:T:l:h opt; do
 	L) lock=$OPTARG ;;
 	T) tokens=$OPTARG ;;
 	l) level=$OPTARG ;;
+	R) rservers=$OPTARG ;;
+	Q) rquorum=$OPTARG ;;
+	M) metrics=on ;;
 	*) usage ;;
 	esac
 done
@@ -75,6 +85,9 @@ fi
 [[ -z $tokens ]] || cp "$tokens" "$stage/config/tokens.txt"
 [[ -z $level ]] || printf '%s\n' "$level" >"$stage/config/log-level"
 [[ -z $import ]] || printf 'on\n' >"$stage/config/keymanager-import"
+[[ -z $rservers ]] || cp "$rservers" "$stage/config/roughtime-servers"
+[[ -z $rquorum ]] || printf '%s\n' "$rquorum" >"$stage/config/roughtime-quorum"
+[[ -z $metrics ]] || printf 'on\n' >"$stage/config/metrics"
 chmod -R u=rwX,go= "$stage"
 # The same checks the guest runs, so a bad disk fails here rather than at boot.
 # shellcheck source-path=SCRIPTDIR source=../image/mkosi.extra/usr/lib/dvtee/lib.sh

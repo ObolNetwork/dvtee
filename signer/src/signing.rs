@@ -224,6 +224,33 @@ pub enum SignBody {
     },
 }
 
+impl SignBody {
+    /// The request's `type`, lowercased, for metrics labels.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            SignBody::Attestation { .. } => "attestation",
+            SignBody::BlockV2 { .. } => "block_v2",
+            SignBody::RandaoReveal { .. } => "randao_reveal",
+            SignBody::AggregationSlot { .. } => "aggregation_slot",
+            SignBody::AggregateAndProof { .. } => "aggregate_and_proof",
+            SignBody::AggregateAndProofV2 { .. } => "aggregate_and_proof_v2",
+            SignBody::SyncCommitteeMessage { .. } => "sync_committee_message",
+            SignBody::SyncCommitteeSelectionProof { .. } => "sync_committee_selection_proof",
+            SignBody::SyncCommitteeContributionAndProof { .. } => {
+                "sync_committee_contribution_and_proof"
+            }
+            SignBody::VoluntaryExit { .. } => "voluntary_exit",
+            SignBody::ValidatorRegistration { .. } => "validator_registration",
+            SignBody::Deposit { .. } => "deposit",
+            SignBody::PayloadAttestationMessage { .. } => "payload_attestation_message",
+            SignBody::ProposerPreferences { .. } => "proposer_preferences",
+            SignBody::ExecutionPayloadEnvelope { .. } => "execution_payload_envelope",
+            SignBody::ExecutionPayloadBid { .. } => "execution_payload_bid",
+            SignBody::BuilderRequestAuth { .. } => "builder_request_auth",
+        }
+    }
+}
+
 /// `{"version": "GLOAS", "data": ...}` wrapper of the v1.4.0 request types.
 #[derive(Deserialize, Debug)]
 pub struct Versioned<T> {
