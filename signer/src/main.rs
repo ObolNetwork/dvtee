@@ -216,6 +216,11 @@ struct ServeArgs {
     /// monitoring can fetch evidence while signing stays behind mTLS.
     #[arg(long, env = "DVTEE_PUBLIC_LISTEN")]
     public_listen: Option<SocketAddr>,
+    /// Opt-in Prometheus metrics: plain HTTP serving only `GET /metrics`, on
+    /// a listener of its own. No keys, pubkeys or tokens in any label. Not
+    /// served in keymanager import mode.
+    #[arg(long, env = "DVTEE_METRICS_LISTEN")]
+    metrics_listen: Option<SocketAddr>,
     #[arg(long, env = "DVTEE_ALLOW_VOLUNTARY_EXITS", default_value_t = true, action = clap::ArgAction::Set)]
     allow_voluntary_exits: bool,
     #[arg(long, env = "DVTEE_ALLOW_DEPOSITS", default_value_t = false, action = clap::ArgAction::Set)]
@@ -317,8 +322,17 @@ fn init_logging(json: bool) {
 
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let network = args.network.resolve()?;
-    let clock = anti_rollback_clock(&args, &network)?;
+    let metrics = dvtee::metrics::Metrics::new();
+    let clock = anti_rollback_clock(&args, &network, &metrics)?;
     let platform = args.platform.build()?;
+    metrics.set_info(
+        &network.name,
+        if platform.is_insecure() {
+            "insecure-dev"
+        } else {
+            "tee"
+        },
+    );
     if platform.is_insecure() {
         refuse_mainnet(&network)?;
         tracing::warn!(
@@ -418,7 +432,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         roles: tls.as_ref().and_then(|m| m.roles.clone()),
         tokens,
         clock,
+        metrics: metrics.clone(),
     });
+    metrics.set_keys(state.keys.len());
     let app = api::router(state.clone()).layer(tower_http::trace::TraceLayer::new_for_http());
 
     tracing::info!(
@@ -446,6 +462,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     if args.public_listen.is_some() && tls.is_none() {
         bail!("--public-listen requires TLS (it serves attestation evidence bound to the TLS key)");
+    }
+    if let Some(addr) = args.metrics_listen {
+        if Some(addr) == args.public_listen || addr == args.listen {
+            bail!("--metrics-listen must be its own address, not the signing or public listener");
+        }
+        let router = dvtee::metrics::router(metrics.clone());
+        let h = handle.clone();
+        tracing::info!(listen = %addr, "metrics listener (plain HTTP, GET /metrics)");
+        tokio::spawn(async move {
+            if let Err(e) = axum_server::bind(addr)
+                .handle(h)
+                .serve(router.into_make_service())
+                .await
+            {
+                tracing::error!(error = %e, "metrics listener failed");
+            }
+        });
     }
     match tls {
         Some(m) => {
@@ -544,6 +577,7 @@ async fn serve_import(
         roles: None,
         tokens: None,
         clock,
+        metrics: Default::default(),
     });
     let app = api::public_router(state)
         .merge(dvtee::import::router(import.clone()))
@@ -581,6 +615,7 @@ async fn serve_import(
 fn anti_rollback_clock(
     args: &ServeArgs,
     network: &Network,
+    metrics: &Arc<dvtee::metrics::Metrics>,
 ) -> anyhow::Result<Option<Arc<TrustedClock>>> {
     let enabled = args.anti_rollback.unwrap_or(network.is_public());
     if !enabled {
@@ -610,11 +645,14 @@ fn anti_rollback_clock(
         bail!("--roughtime-quorum must be at least 2 on a public network");
     }
     let epoch = Duration::from_millis(network.epoch_duration_ms());
-    // Re-query every quarter epoch. A reading is used for at most three
-    // quarters of an epoch of guest time, so with k = 1 the horizon always
-    // covers the current epoch while the quorum answers.
+    // Re-query every quarter epoch, so with k = 1 the horizon always covers
+    // the current epoch while the quorum answers. A reading stays usable for
+    // k + 1 epochs of guest time: by then its horizon has passed anyway, so
+    // the expiry costs nothing, and a quorum outage stops signing only when
+    // the horizon is reached (see anti_rollback). Safety rests on the floor
+    // and the horizon, not on this age.
     let refresh = epoch / 4;
-    let max_age = epoch * 3 / 4;
+    let max_age = epoch * u32::try_from(args.anti_rollback_epochs + 1).expect("k is at most 8");
     let clock = Arc::new(
         TrustedClock::with_monotonic_clock(network, args.anti_rollback_epochs, max_age)
             .map_err(anyhow::Error::msg)?,
@@ -631,11 +669,16 @@ fn anti_rollback_clock(
         k = args.anti_rollback_epochs,
         "anti-rollback on: blocks and attestations wait for trusted time"
     );
+    metrics.set_clock(clock.clone(), quorum);
+    let m = metrics.clone();
     anti_rollback::spawn(
         clock.clone(),
         settings,
         Arc::new(anti_rollback::Udp),
         refresh,
+        Some(Arc::new(move |measurement: &anti_rollback::Measurement| {
+            m.roughtime(measurement)
+        })),
     );
     Ok(Some(clock))
 }

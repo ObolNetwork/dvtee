@@ -303,8 +303,10 @@ Cluster shape guidance that follows from this:
   through short Roughtime outages.
 * **Rollback after a reshare.** A restored disk can bring back a retired share. Tombstones and the share
   generation must be covered by the same protection as the watermarks.
-* **Metrics, off by default.** `--metrics-listen` serves Prometheus metrics: sign latency by request
-  kind, rejections, slashing refusals, watermark sync time, and the build commit and measurement.
+* **Metrics, off by default (built).** `--metrics-listen` serves Prometheus metrics on a listener of its
+  own: requests by type and result, sign latency, the start floor and horizon, and each Roughtime
+  server's state (see `signer/README.md`). Still to add: watermark sync time, and the build commit and
+  measurement.
 * **Watermark writes without a journal commit each.** The load test ([docs/load-test.md](docs/load-test.md))
   meets 100 attestations a slot with the full DV duty mix: median 22 ms, every request under 1 s
   (worst 0.99 s). With consolidated (0x02) validators a signer sees about 30 a slot, where p99 was
@@ -363,7 +365,7 @@ The honest state today. None of these are hidden; most are planned in the phases
 | Cluster edits | Not implemented. Recover, the reshare family with guests, ceremony orders and tombstones are designed in [docs/cluster-edits.md](docs/cluster-edits.md). Watermarks are stored per share pubkey, so a reshare would start them empty until they are keyed by validator. |
 | Forks | Gloas types implemented against consensus-specs v1.7.0-beta.4 and remote-signing-api v1.4.0, checked against the spec tests, go-eth2-client and Web3Signer's examples, and run on a Gloas devnet: Lighthouse, Teku, Lodestar and Prysm each signed every Gloas kind they use through dvtee in a charon cluster, with no rejections, and every PTC vote was included. Gloas is still changing upstream, so each spec release needs re-checking. |
 | Exits | `VOLUNTARY_EXIT` needs a client certificate or token with the `exit` role, and is not rate limited. In a DV each signer holds one share, so an exit needs a threshold of operators to sign. A `knownClients` line without roles still gets `exit`, for compatibility. A signer with neither mTLS nor tokens checks no roles. Exits authorised by a party other than the operators are an open design item. |
-| Operations | No metrics (planned, opt-in) or request-parser fuzzing. |
+| Operations | Opt-in metrics (`--metrics-listen`), including Roughtime health. No request-parser fuzzing yet. |
 | Load | Measured on a dev box; not yet repeated in an SNP guest (one guest signs for 110 validators on Hoodi) ([docs/load-test.md](docs/load-test.md)): 100 attestations a slot plus the rest of the DV duty mix complete within 1 s, at a 22 ms median. Disk syncs set the tail (bursts up to 1.9 s at 200 a slot on a consumer NVMe), not signing. |
 | Client auth | Pinned-cert mTLS with roles on the signing listener, bearer tokens with roles (`--auth-token-file`, also accepted as the Basic password from a URL), and an optional public listener for health and evidence. Lodestar can send neither a client certificate nor URL credentials, so a Lodestar signer is protected only by network isolation. Tokens are still provisioned as a file; generating one in the guest and handing it out over the attested channel is planned. |
 | Key import | `serve --keymanager-import` takes shares straight from `charon dkg --keymanager-address` over TLS, once, then the cluster lock (see `signer/README.md`). Tested end to end with charon v1.11.3, and used in SNP guests on Hoodi to move existing keystores in, with optional EIP-3076 history. Shares still pass through the charon process on the host. A DKG inside the guest is the longer-term goal (design choice 1). The older path, keystores read from a provisioning disk, remains for tests. |

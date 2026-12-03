@@ -4,6 +4,7 @@ pub mod auth;
 pub mod import;
 pub mod keystore;
 pub mod lock;
+pub mod metrics;
 pub mod network;
 pub mod pins;
 pub mod platform;

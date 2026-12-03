@@ -30,7 +30,7 @@ whether a protection is built or planned; [ROADMAP.md](../ROADMAP.md#known-gaps)
 | The measured guest image: OVMF, kernel, initrd, command line, dm-verity root, dvtee | Everything that runs in the guest | Reproducible builds, so anyone can recompute the measurement from source. |
 | Pinned crypto dependencies (blst, rustls, ring, RustCrypto) | Signing, TLS, hashing | Exact versions, `cargo deny`. |
 | A threshold of the cluster's operators | Admitting a new image, recovering a share, changing settings | The same bar as the validator key in any DV. |
-| A quorum of Roughtime servers | The start floor's notion of "now" | Fewer than the quorum may lie. If they don't answer, signing stops; nothing unsafe is signed. |
+| A quorum of Roughtime servers | The start floor's notion of "now" | Fewer than the quorum may lie. If they don't answer, signing stops once the last reading's horizon passes (1 to 2 epochs with `k = 1`); nothing unsafe is signed. Signers sharing one server list stop together, so operators in a cluster should use different lists ([signer/README.md](../signer/README.md#spreading-trusted-time-across-a-cluster)). |
 
 **Not trusted:**
 - the host OS and hypervisor;
