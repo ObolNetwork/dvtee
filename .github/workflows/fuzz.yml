@@ -1,0 +1,48 @@
+name: fuzz
+
+# Optional and non-blocking: on demand and weekly, never on pull requests.
+# Runs every fuzz target for a short budget (docs/fuzzing.md). Long runs
+# belong on a dedicated machine, not in CI.
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "300"
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: fuzz smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: signer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install --locked cargo-fuzz --version 0.13.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: signer/fuzz
+      - name: Fuzz
+        env:
+          SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
+        run: fuzz/run.sh --time "$SECONDS_PER_TARGET" --jobs 2
+      - name: Print minimized failures
+        if: failure()
+        run: |
+          cat fuzz/out/summary.txt || true
+          for f in fuzz/out/artifacts/*/minimized-*; do
+            [ -e "$f" ] || continue
+            echo "== $f"; base64 -w0 "$f"; echo
+          done

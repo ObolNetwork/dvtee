@@ -104,6 +104,23 @@ pub fn known_roles(path: &Path) -> anyhow::Result<KnownRoles> {
     Ok(PinnedClients::load(path)?.roles)
 }
 
+/// Like [`known_roles`], from a file's contents; `origin` names it in errors.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn known_roles_from_str(text: &str, origin: &str) -> anyhow::Result<KnownRoles> {
+    Ok(PinnedClients::parse(text, origin)?.roles)
+}
+
+impl KnownRoles {
+    /// Number of pinned clients.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// The client certificate fingerprint of a connection on the signing
 /// listener (`None` without mutual TLS).
 #[derive(Clone, Copy, Debug)]
@@ -285,6 +302,11 @@ impl PinnedClients {
     fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text, &path.display().to_string())
+    }
+
+    /// Parses a knownClients file's contents; `origin` names the file in errors.
+    pub(crate) fn parse(text: &str, origin: &str) -> anyhow::Result<Self> {
         let mut fingerprints = Vec::new();
         let mut roles = KnownRoles::default();
         let mut legacy = 0;
@@ -312,15 +334,14 @@ impl PinnedClients {
             };
             anyhow::ensure!(
                 !fingerprints.contains(&fp),
-                "{} lists a fingerprint twice: {line:?}",
-                path.display()
+                "{origin} lists a fingerprint twice: {line:?}"
             );
             fingerprints.push(fp);
             roles.0.insert(fp, granted);
         }
         if legacy > 0 {
             tracing::warn!(
-                path = %path.display(),
+                path = %origin,
                 clients = legacy,
                 "known clients without a roles column get duties and exit; \
                  add a third column (duties, exit, deposit) to restrict them"
@@ -328,8 +349,7 @@ impl PinnedClients {
         }
         anyhow::ensure!(
             !fingerprints.is_empty(),
-            "{} lists no client fingerprints",
-            path.display()
+            "{origin} lists no client fingerprints"
         );
         Ok(Self {
             fingerprints,

@@ -1,6 +1,9 @@
 pub mod anti_rollback;
 pub mod api;
 pub mod auth;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod import;
 pub mod keystore;
 pub mod lock;

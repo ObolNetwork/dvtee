@@ -336,7 +336,7 @@ pub fn verify(
 
 /// A test server: signs responses with real keys, optionally with a wrong
 /// time or a bad signature.
-#[cfg(test)]
+#[cfg(any(test, feature = "fuzzing"))]
 pub mod testing {
     use super::*;
     use ring::rand::SystemRandom;
@@ -358,6 +358,15 @@ pub mod testing {
             Self {
                 root: keypair(),
                 online: keypair(),
+                version,
+            }
+        }
+
+        /// A server with fixed keys, so fuzz corpora stay valid across runs.
+        pub fn from_seeds(root: [u8; 32], online: [u8; 32], version: u32) -> Self {
+            Self {
+                root: Ed25519KeyPair::from_seed_unchecked(&root).expect("seed"),
+                online: Ed25519KeyPair::from_seed_unchecked(&online).expect("seed"),
                 version,
             }
         }
