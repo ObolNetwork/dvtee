@@ -20,14 +20,7 @@ unsound = "all"
 yanked = "deny"
 # Ignoring an advisory requires an entry here with an id and a reason, e.g.
 # { id = "RUSTSEC-0000-0000", reason = "not reachable: ..." }
-ignore = [
-    # Every pin-project-lite release before 0.2.19 was yanked on 2026-12-02 for a
-    # soundness bug in pin_project! parsing (taiki-e/pin-project-lite#100:
-    # project_replace and PinnedDrop accepted together). No RustSec advisory.
-    # 0.2.19 is younger than our 7-day dependency rule; bump to it on or after
-    # 2026-12-09 and drop this entry.
-    { crate = "pin-project-lite@0.2.17", reason = "yanked for a parser soundness bug; fixed release 0.2.19 is under 7 days old, bump on 2026-12-09" },
-]
+ignore = []
 
 [licenses]
 version = 2
