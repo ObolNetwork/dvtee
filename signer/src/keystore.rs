@@ -131,7 +131,8 @@ fn derive_key(
                     "scrypt cost above n * r = 2^21 or p = {MAX_SCRYPT_P}"
                 )));
             }
-            let params = scrypt::Params::new(p.n.trailing_zeros() as u8, p.r, p.p, p.dklen)
+            // scrypt 0.12 takes the output length from the buffer.
+            let params = scrypt::Params::new(p.n.trailing_zeros() as u8, p.r, p.p)
                 .map_err(|e| KeystoreError::Malformed(format!("scrypt params: {e}")))?;
             let mut dk = Zeroizing::new(vec![0u8; p.dklen]);
             scrypt::scrypt(password, &unhex(&p.salt)?, &params, &mut dk)
@@ -302,6 +303,66 @@ mod tests {
         );
         // Fraktur letters NFKD-normalize to ASCII.
         assert_eq!(normalize_password("𝔱𝔢𝔰𝔱").as_slice(), b"test");
+    }
+
+    /// The two test vectors of EIP-2335 itself (scrypt and PBKDF2, both
+    /// with AES-128-CTR and the SHA-256 checksum), independent of charon.
+    #[test]
+    fn eip2335_test_vectors_decrypt() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/eip2335");
+        let secret = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+        let pubkey = "9612d7a727c9d0a22e185a1c768478dfe919cada9266988cb32359c11f2b7b27f4ae4040902382ae2910c15e2b420d07";
+        // "𝔱𝔢𝔰𝔱𝔭𝔞𝔰𝔰𝔴𝔬𝔯𝔡🔑", which normalizes to "testpassword🔑".
+        let password = "\u{1d531}\u{1d522}\u{1d530}\u{1d531}\u{1d52d}\u{1d51e}\u{1d530}\u{1d530}\u{1d534}\u{1d52c}\u{1d52f}\u{1d521}\u{1f511}";
+        for kdf in ["scrypt", "pbkdf2"] {
+            let json = std::fs::read_to_string(dir.join(format!("{kdf}.json"))).unwrap();
+            let sk = decrypt(&json, password).unwrap_or_else(|e| panic!("{kdf}: {e}"));
+            assert_eq!(hex::encode(sk.to_bytes()), secret, "{kdf}");
+            assert_eq!(hex::encode(sk.public_key()), pubkey, "{kdf}");
+        }
+    }
+
+    /// A dklen outside 32..=64 is refused before the KDF runs, for both KDFs:
+    /// too short would leave no checksum key, too long an unbounded buffer.
+    #[test]
+    fn dklen_out_of_range_is_refused() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/eip2335");
+        for kdf in ["scrypt", "pbkdf2"] {
+            let json = std::fs::read_to_string(dir.join(format!("{kdf}.json"))).unwrap();
+            for dklen in [0u64, 16, 31, 65, 1 << 40] {
+                let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+                v["crypto"]["kdf"]["params"]["dklen"] = dklen.into();
+                assert!(
+                    matches!(
+                        decrypt(&v.to_string(), "x"),
+                        Err(KeystoreError::Malformed(_))
+                    ),
+                    "{kdf} dklen {dklen}"
+                );
+            }
+        }
+    }
+
+    /// PBKDF2-HMAC-SHA256 from the RustCrypto crates against ring's.
+    #[test]
+    fn pbkdf2_matches_ring() {
+        for (c, pw, salt) in [
+            (1u32, &b"x"[..], &b"salt"[..]),
+            (2, b"password", b"NaCl"),
+            (4096, b"testpassword", &[0u8; 32][..]),
+        ] {
+            let mut ours = [0u8; 32];
+            pbkdf2::pbkdf2_hmac::<Sha256>(pw, salt, c, &mut ours);
+            let mut theirs = [0u8; 32];
+            ring::pbkdf2::derive(
+                ring::pbkdf2::PBKDF2_HMAC_SHA256,
+                std::num::NonZeroU32::new(c).unwrap(),
+                salt,
+                pw,
+                &mut theirs,
+            );
+            assert_eq!(ours, theirs, "c = {c}");
+        }
     }
 
     #[test]

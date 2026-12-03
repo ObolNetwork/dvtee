@@ -205,7 +205,8 @@ where
     S: Send + 'static,
 {
     type Stream = tokio_rustls::server::TlsStream<I>;
-    type Service = tower_http::add_extension::AddExtension<S, ClientFingerprint>;
+    type Service =
+        tower_http::add_extension::AddExtension<axum_server::tls::TlsService<S>, ClientFingerprint>;
     type Future =
         Pin<Box<dyn Future<Output = std::io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
