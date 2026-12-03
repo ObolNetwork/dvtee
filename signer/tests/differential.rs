@@ -217,6 +217,24 @@ fn web3signer_sign(url: &str, pubkey: &str, req: &Value) -> Outcome {
     }
 }
 
+/// Templates where the two signers take the fork version from different
+/// places, and the `fork_info` under which they agree. PROPOSER_PREFERENCES:
+/// dvtee uses `compute_fork_version(proposal_epoch)` from its fork schedule
+/// (validator.md get_signed_proposer_preferences); Web3Signer uses the
+/// request's `fork_info`. The results differ only when `fork_info` is an
+/// earlier fork than the proposal slot. A difference counts as known only if
+/// Web3Signer, given the proposal epoch's fork, returns dvtee's exact
+/// signature.
+fn known_difference(name: &str) -> Option<Value> {
+    (name == "proposer_preferences_fork_boundary").then(|| {
+        serde_json::json!({
+            "previous_version": "0x70000910",
+            "current_version": "0x80000910",
+            "epoch": "143616"
+        })
+    })
+}
+
 #[test]
 #[ignore = "needs Web3Signer, see e2e/differential/run.sh"]
 fn differential_against_web3signer() {
@@ -250,8 +268,9 @@ fn differential_against_web3signer() {
         .collect();
 
     let mut rng = Rng(seed);
-    // per template: [both signed equal, dvtee signed only, web3signer signed only, both refused]
-    let mut tally: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    // per template: [both signed equal, dvtee signed only, web3signer signed only, both refused,
+    // known difference confirmed]
+    let mut tally: BTreeMap<String, [usize; 5]> = BTreeMap::new();
     let mut mismatches = Vec::new();
     // First dvtee refusal per template, in dvtee-only mode.
     let mut reasons: BTreeMap<String, String> = BTreeMap::new();
@@ -276,9 +295,21 @@ fn differential_against_web3signer() {
                 t[0] += 1;
                 None
             }
-            (Outcome::Signed(a), Outcome::Signed(b)) => Some(format!(
-                "DIFFERENT SIGNATURES\n  dvtee      {a}\n  web3signer {b}"
-            )),
+            (Outcome::Signed(a), Outcome::Signed(b)) => {
+                let explained = known_difference(&name).is_some_and(|fork| {
+                    let mut req2 = req.clone();
+                    req2["fork_info"]["fork"] = fork;
+                    matches!(web3signer_sign(url, &pubkey, &req2), Outcome::Signed(c) if &c == a)
+                });
+                if explained {
+                    t[4] += 1;
+                    None
+                } else {
+                    Some(format!(
+                        "DIFFERENT SIGNATURES\n  dvtee      {a}\n  web3signer {b}"
+                    ))
+                }
+            }
             (Outcome::Signed(_), Outcome::Refused(e)) => {
                 t[1] += 1;
                 Some(format!("only dvtee signed; web3signer: {e}"))
@@ -297,7 +328,7 @@ fn differential_against_web3signer() {
         }
     }
 
-    println!("template: [equal, dvtee only, web3signer only, both refused]");
+    println!("template: [equal, dvtee only, web3signer only, both refused, known difference]");
     for (name, t) in &tally {
         println!("  {name:40} {t:?}");
     }
@@ -315,8 +346,9 @@ fn differential_against_web3signer() {
         .iter()
         .filter(|m| m.contains("DIFFERENT SIGNATURES"))
         .count();
+    let known: usize = tally.values().map(|t| t[4]).sum();
     println!(
-        "{n} requests, {wrong} signature mismatches, {} acceptance mismatches",
+        "{n} requests, {wrong} signature mismatches, {} acceptance mismatches, {known} known differences (see known_difference)",
         mismatches.len() - wrong
     );
     assert_eq!(wrong, 0, "dvtee and Web3Signer signed different roots");
