@@ -44,6 +44,11 @@ impl Tokens {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text, &path.display().to_string())
+    }
+
+    /// Parses a token file's contents; `origin` names the file in errors.
+    pub(crate) fn parse(text: &str, origin: &str) -> anyhow::Result<Self> {
         let mut entries: Vec<Entry> = Vec::new();
         for (n, line) in text.lines().enumerate().map(|(n, l)| (n + 1, l.trim())) {
             if line.is_empty() || line.starts_with('#') {
@@ -53,26 +58,20 @@ impl Tokens {
             let (name, token, roles) = match cols.as_slice() {
                 [name, token] => (*name, *token, vec![Role::Duties]),
                 [name, token, roles] => (*name, *token, Role::parse_list(roles)?),
-                _ => anyhow::bail!(
-                    "{} line {n}: expected `<name> <token> [roles]`",
-                    path.display()
-                ),
+                _ => anyhow::bail!("{origin} line {n}: expected `<name> <token> [roles]`"),
             };
             anyhow::ensure!(
                 token.len() >= MIN_TOKEN_LEN,
-                "{} line {n}: token for {name} is shorter than {MIN_TOKEN_LEN} characters",
-                path.display()
+                "{origin} line {n}: token for {name} is shorter than {MIN_TOKEN_LEN} characters"
             );
             anyhow::ensure!(
                 token.bytes().all(|b| b.is_ascii_graphic() && b != b':'),
-                "{} line {n}: token for {name} must be printable ASCII without ':'",
-                path.display()
+                "{origin} line {n}: token for {name} must be printable ASCII without ':'"
             );
             let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
             anyhow::ensure!(
                 !entries.iter().any(|e| e.digest == digest || e.name == name),
-                "{} line {n}: duplicate name or token",
-                path.display()
+                "{origin} line {n}: duplicate name or token"
             );
             entries.push(Entry {
                 name: name.to_string(),
@@ -80,7 +79,7 @@ impl Tokens {
                 roles,
             });
         }
-        anyhow::ensure!(!entries.is_empty(), "{} lists no tokens", path.display());
+        anyhow::ensure!(!entries.is_empty(), "{origin} lists no tokens");
         Ok(Self(Arc::new(entries)))
     }
 

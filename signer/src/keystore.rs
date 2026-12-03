@@ -87,6 +87,28 @@ fn normalize_password(password: &str) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(s.into_bytes())
 }
 
+/// Largest derived key accepted. EIP-2335 uses 32 bytes; the cipher and
+/// checksum need 32. Without a bound, `dklen` alone could make the signer
+/// allocate any amount of memory and abort.
+const MAX_DKLEN: usize = 64;
+/// Largest scrypt memory, 128 * r * n bytes: 256 MiB, the cost of the
+/// EIP-2335 default (n = 2^18, r = 8).
+const MAX_SCRYPT_MEMORY: u64 = 256 * 1024 * 1024;
+/// Largest scrypt parallelisation; each unit repeats the whole cost.
+const MAX_SCRYPT_P: u32 = 16;
+/// Largest PBKDF2 iteration count: 16 times the EIP-2335 default (2^18).
+const MAX_PBKDF2_C: u32 = 1 << 22;
+
+fn check_dklen(dklen: usize) -> Result<(), KeystoreError> {
+    if (32..=MAX_DKLEN).contains(&dklen) {
+        Ok(())
+    } else {
+        Err(KeystoreError::Malformed(format!(
+            "dklen must be between 32 and {MAX_DKLEN}"
+        )))
+    }
+}
+
 fn derive_key(
     kdf: &Module<serde_json::Value>,
     password: &[u8],
@@ -100,6 +122,15 @@ fn derive_key(
                     "scrypt n must be a power of two".into(),
                 ));
             }
+            check_dklen(p.dklen)?;
+            let memory = 128u64
+                .checked_mul(u64::from(p.r))
+                .and_then(|m| m.checked_mul(p.n));
+            if !memory.is_some_and(|m| m <= MAX_SCRYPT_MEMORY) || p.p > MAX_SCRYPT_P {
+                return Err(KeystoreError::Unsupported(format!(
+                    "scrypt cost above n * r = 2^21 or p = {MAX_SCRYPT_P}"
+                )));
+            }
             let params = scrypt::Params::new(p.n.trailing_zeros() as u8, p.r, p.p, p.dklen)
                 .map_err(|e| KeystoreError::Malformed(format!("scrypt params: {e}")))?;
             let mut dk = Zeroizing::new(vec![0u8; p.dklen]);
@@ -111,6 +142,12 @@ fn derive_key(
             let p: Pbkdf2Params = serde_json::from_value(kdf.params.clone()).map_err(malformed)?;
             if p.prf != "hmac-sha256" {
                 return Err(KeystoreError::Unsupported(format!("pbkdf2 prf {}", p.prf)));
+            }
+            check_dklen(p.dklen)?;
+            if p.c > MAX_PBKDF2_C {
+                return Err(KeystoreError::Unsupported(format!(
+                    "pbkdf2 iteration count above {MAX_PBKDF2_C}"
+                )));
             }
             let mut dk = Zeroizing::new(vec![0u8; p.dklen]);
             pbkdf2::pbkdf2_hmac::<Sha256>(password, &unhex(&p.salt)?, p.c, &mut dk);
@@ -190,7 +227,7 @@ impl SecretKey {
         self.public
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) fn to_bytes(&self) -> [u8; 32] {
         self.inner.to_bytes()
     }
@@ -227,7 +264,7 @@ pub fn load_dir(dir: &Path) -> anyhow::Result<BTreeMap<[u8; 48], SecretKey>> {
 }
 
 /// An EIP-2335 keystore for `sk` with a one-round pbkdf2 KDF (tests only).
-#[cfg(test)]
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn tests_encrypt(sk: &SecretKey, password: &str) -> String {
     let salt = [7u8; 32];
     let iv = [9u8; 16];
@@ -275,5 +312,50 @@ mod tests {
             decrypt(&json, "nope"),
             Err(KeystoreError::BadPassword)
         ));
+    }
+
+    /// A keystore whose KDF params ask for unbounded work or memory is
+    /// refused before any is done (found while writing the keystore fuzz
+    /// target: a huge `dklen` aborted the process on allocation, and an
+    /// unbounded iteration count stalled it).
+    #[test]
+    fn kdf_cost_is_bounded() {
+        let sk = SecretKey::from_bytes(&[1u8; 32]).unwrap();
+        let ok = tests_encrypt(&sk, "pw");
+        assert!(decrypt(&ok, "pw").is_ok());
+
+        let with = |kdf: serde_json::Value| {
+            let mut v: serde_json::Value = serde_json::from_str(&ok).unwrap();
+            v["crypto"]["kdf"] = kdf;
+            v.to_string()
+        };
+        let salt = hex::encode([7u8; 32]);
+        let refused = [
+            serde_json::json!({"function": "pbkdf2", "message": "",
+                "params": {"dklen": 1usize << 40, "c": 1, "prf": "hmac-sha256", "salt": salt}}),
+            serde_json::json!({"function": "pbkdf2", "message": "",
+                "params": {"dklen": 16, "c": 1, "prf": "hmac-sha256", "salt": salt}}),
+            serde_json::json!({"function": "pbkdf2", "message": "",
+                "params": {"dklen": 32, "c": u32::MAX, "prf": "hmac-sha256", "salt": salt}}),
+            serde_json::json!({"function": "scrypt", "message": "",
+                "params": {"dklen": 1usize << 40, "n": 2, "r": 1, "p": 1, "salt": salt}}),
+            serde_json::json!({"function": "scrypt", "message": "",
+                "params": {"dklen": 32, "n": 1u64 << 40, "r": 8, "p": 1, "salt": salt}}),
+            serde_json::json!({"function": "scrypt", "message": "",
+                "params": {"dklen": 32, "n": 1u64 << 18, "r": 16, "p": 1, "salt": salt}}),
+            serde_json::json!({"function": "scrypt", "message": "",
+                "params": {"dklen": 32, "n": 2, "r": 1, "p": 1000, "salt": salt}}),
+        ];
+        for kdf in refused {
+            let json = with(kdf.clone());
+            let err = decrypt(&json, "pw").err();
+            assert!(
+                matches!(
+                    err,
+                    Some(KeystoreError::Malformed(_) | KeystoreError::Unsupported(_))
+                ),
+                "{kdf}: {err:?}"
+            );
+        }
     }
 }

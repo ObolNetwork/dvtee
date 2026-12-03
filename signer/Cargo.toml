@@ -56,6 +56,9 @@ libc = "0.2.191"
 # Software stand-in for the TEE (no security) for development and e2e tests
 # on machines without SEV-SNP. Never enabled in release images.
 insecure-dev = []
+# Entry points and test helpers for the fuzz targets in fuzz/ (docs/fuzzing.md).
+# Never enabled in release images.
+fuzzing = []
 # The `dvtee-load` load test tool (docs/load-test.md).
 load-test = [
     "dep:http-body-util",

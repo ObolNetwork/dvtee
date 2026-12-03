@@ -1,0 +1,1 @@
+{"fork_info":{"fork":{"current_version":"0x70000910","epoch":"50688","previous_version":"0x60000910"},"genesis_validators_root":"0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"},"signingRoot":"0x0255b68a6db5b1cf9d5c3eb82c2bca554f20dfca152c139435b453772f77234d","type":"VOLUNTARY_EXIT","voluntary_exit":{"epoch":"50693","validator_index":"4242"}}
