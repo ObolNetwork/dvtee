@@ -3,7 +3,36 @@
 How many signatures per slot one dvtee completes within the attestation deadline, with the
 full duty mix of a charon distributed validator running alongside.
 
-## Summary
+## On SEV-SNP hardware
+
+Measured on 2026-12-07 in a throwaway SEV-SNP guest on the Hoodi box: AMD EPYC 7313 (Milan), the pinned
+release image, the measured guest size of 4 vCPUs and 2 GiB, and the slashing database on the guest's sealed
+data disk (LUKS2 with AEAD integrity). 10,016 test keys with TLS and mTLS. The client ran on the host, over
+the guest's port forward. The load tool's own devnet config was used, so no live network or real keys were
+involved. The host also ran a beacon node, an execution client and three live DV nodes (one of them a canary
+with 110 validators) throughout, and none of them missed a duty.
+
+| Load | Slot | Attestations p50 / p99 / max | Signatures per slot | Within 1 s | Errors |
+|---|---|---|---|---|---|
+| 10 attestations per slot | 3 s (4× real) | 22 / 33 / 33 ms | 23 | 100% | 0 |
+| 100 per slot | 3 s | 49 / 72 / 76 ms | 208 | 100% | 0 |
+| 313 per slot | 3 s | 105 / 169 / 176 ms | 647 | 100% | 0 |
+| **10,016 keys, realistic mix (313 per slot)** | **12 s (real)** | **105 / 177 / 207 ms** | 647 | 100% | 0 |
+| 1,000 per slot (stress) | 3 s | 242 / 470 / 525 ms | 2,067 | 100% | 0 |
+
+* **Tail.** Every request at every load finished within the 1 s budget, with no stall. The worst
+  attestation at 1,000 per slot was 525 ms. The dev box's occasional disk stalls (up to 1.9 s, below) did not
+  appear on this server-grade storage, even through the guest's encrypted, integrity-checked disk.
+* **Cost of the guest.** The medians are about twice the dev box's at the same load (49 against 22 ms at 100
+  per slot). That's the SNP guest's memory encryption, the AEAD data disk and the port forward together.
+* **Capacity.** A cluster node with 320 0x02 validators makes about 10 attestations per slot, a few percent of
+  what one guest handles. The 10,016-key realistic run passed with a 207 ms worst case.
+
+Rerun it on an SNP host with `e2e/snp-load-test.sh <image dir> <min tcb>`. Stress runs need
+`--warmup-slots 2`: the default warm-up visits every key once, which with 10,016 keys at 10 per slot takes
+about 1,000 slots.
+
+## On a dev box: summary
 
 Measured on a dev box (Ryzen 5 3600, consumer NVMe, ext4, no SNP), release build, TLS with mTLS,
 slashing database fsynced on the NVMe. Real-slot equivalents: counts are per 12 s slot.
