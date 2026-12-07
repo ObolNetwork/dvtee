@@ -463,6 +463,6 @@ verbose systemd and udev logs; it has its own measurement.
 | `cannot open the data disk` on a normal boot | measurement, policy, chip or minimum TCB differ from the boot that created the disk |
 | `dvtee serving` but attestation returns 500 | configfs-tsm: the sev-guest TSM provider, or the unit's read-only `/sys` view (`ReadWritePaths=` for `/sys/kernel/config/tsm/report`); record the signer's error line |
 | dvtee.service fails with `NAMESPACE` / `226` | `/sys/kernel/config/tsm/report` doesn't exist: the `tsm` or `sev-guest` module isn't loaded, or configfs isn't mounted |
-| blocks and attestations get 503, `no trusted time` in the serial log | the guest can't reach a Roughtime quorum: no outbound UDP from the guest, or no DNS (`systemd-resolved` and the DHCP-provided resolver); record which servers answered |
+| blocks and attestations get 503, `no trusted time` in the serial log | the guest can't reach a time-server quorum (Roughtime over UDP; NTS over TCP 4460 and UDP 123): no outbound traffic from the guest, or no DNS (`systemd-resolved` and the DHCP-provided resolver); record which servers answered |
 | guest powers off after `dvtee-provision` | the provisioning archive was rejected; the reason is in the line before |
 

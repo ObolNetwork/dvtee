@@ -11,6 +11,8 @@ publish = false
 # Crypto and key-handling crates are pinned to exact versions; bump them
 # deliberately, one at a time, with the spec and vector tests.
 aes = "=0.8.4"
+# NTS (RFC 8915) authenticator: AEAD_AES_SIV_CMAC_256.
+aes-siv = { version = "=0.8.0", default-features = false, features = ["alloc"] }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 axum = "0.8.9"
@@ -38,6 +40,8 @@ tower-http = { version = "0.7.1", features = ["add-extension", "trace", "limit"]
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 unicode-normalization = "=0.1.26"
+# Compiled-in CA roots for NTS-KE (the guest has no system trust store).
+webpki-roots = "=1.0.12"
 # Parsing the AMD certificates (ARK, ASK, VCEK) for verify-evidence.
 x509-cert = { version = "=0.3.1", default-features = false }
 zeroize = "=1.9.2"

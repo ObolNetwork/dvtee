@@ -9,6 +9,7 @@ pub mod keystore;
 pub mod lock;
 pub mod metrics;
 pub mod network;
+pub mod nts;
 pub mod pins;
 pub mod platform;
 pub mod roughtime;

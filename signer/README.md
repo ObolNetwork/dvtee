@@ -284,22 +284,42 @@ makes that harmless using time instead of the disk (ROADMAP design choice 5). Wi
 * **Cost.** About three epochs of missed blocks and attestations per restart, for this signer only.
   Other request types are not affected. `k = 1` is the smallest value that keeps the current epoch
   signable between readings; each extra epoch of `k` adds an epoch to the cost.
-* **Trusted time.** Roughtime: signed, nonce-bound timestamps from servers with pinned keys. Each
-  server is queried every quarter epoch, and `--roughtime-quorum` (default 3) of them must agree
-  within `--roughtime-tolerance` seconds (default 10). Until the first quorum answers, blocks and
+* **Trusted time.** Two protocol families in one quorum:
+  * **Roughtime:** signed, nonce-bound timestamps from servers with pinned keys.
+  * **NTS** (Network Time Security, RFC 8915): NTPv4 answers authenticated with keys from a TLS 1.3
+    handshake (NTS-KE), so the server is authenticated by its WebPKI certificate. The guest image carries
+    its own CA roots (`webpki-roots`). Cookies from the handshake are reused, so a handshake is only needed
+    when they run out. Each answer becomes a reading of `T3 ± (λ + rtt/2 + 1.5 s)`, where `T3` is the
+    server's transmit time and `λ = root_delay / 2 + root_dispersion` its reported synchronisation
+    distance; see `src/nts.rs` for why that bounds the true time like a Roughtime reading.
+
+  Every server is queried every quarter epoch, and `--roughtime-quorum` (alias `--time-quorum`,
+  default 3) of them, of either family, must agree within `--roughtime-tolerance` seconds (default
+  10). Neither family has to be in the agreeing set: the point of the second family is that an
+  outage of one leaves enough servers of the other. Safety still needs fewer than `quorum` liars
+  among all listed servers. Until the first quorum answers, blocks and
   attestations get 503. The guest's own clock never moves the horizon forward; it only expires a
   reading after `k + 1` epochs, by which time its horizon has passed anyway.
-* **What a Roughtime outage costs.** If the quorum becomes unreachable, signing goes on up to the
+* **What a time-server outage costs.** An outage of one family's servers (all five default
+  Roughtime servers, say) costs nothing while three of the other family's answer. If the quorum
+  becomes unreachable, signing goes on up to the
   horizon of the last reading: to the end of epoch `epoch(last reading) + k`, so between `k` and `k + 1`
   epochs (6.4 to 12.8 minutes on mainnet with `k = 1`). After that, blocks and attestations are
   refused (412 past the horizon, then 503 once the reading expires) until the quorum answers again.
   The floor doesn't move, so signing resumes from the next reading without a new start-floor wait.
   Safety doesn't depend on how old a reading is: an old reading only allows epochs that are already
   in the past, and every later start's floor is above them.
-* **Servers.** By default five independent operators: Cloudflare, int08h, roughtime.se, txryan.com
-  and Sturdy Statistics. Replace them with `--roughtime-server BASE64KEY@host:port` (repeat or
-  comma-separate). Draft-11 servers (Cloudflare) and draft-12-to-19 servers are supported. The guest
-  needs outbound UDP to them.
+* **Servers.** By default ten, five of each family:
+  * **Roughtime**, five independent operators: Cloudflare, int08h, roughtime.se, txryan.com and
+    Sturdy Statistics. Replace them with `--roughtime-server BASE64KEY@host:port` (repeat or
+    comma-separate). Draft-11 servers (Cloudflare) and draft-12-to-19 servers are supported.
+  * **NTS**, five more operators: Cloudflare (`time.cloudflare.com`), Netnod (`nts.netnod.se`), PTB
+    (`ptbtime1.ptb.de`), SIDN Labs (`nts.time.nl`) and NIC.br (`a.st1.ntp.br`). Replace them with
+    `--nts-server host[:port]` (repeat or comma-separate; default port 4460), or turn NTS off with
+    `--nts-server none`.
+
+  The guest needs outbound UDP to the Roughtime servers, and outbound TCP 4460 and UDP 123 for NTS
+  (an NTS-KE server may name another NTP host or port; the guest then needs UDP to that).
 * **Defaults.** On for mainnet, hoodi and sepolia (recognised by genesis validators root, which every
   request is pinned to), off for devnets. A config.yaml with a public network's root keeps that
   network's genesis time and slot length. `--anti-rollback false` is refused on a public network unless the
@@ -307,26 +327,28 @@ makes that harmless using time instead of the disk (ROADMAP design choice 5). Wi
   (the beacon API's `/eth/v1/beacon/genesis`); the slot length comes from the config's
   `SLOT_DURATION_MS` or `SECONDS_PER_SLOT`.
 * **Live check.** `cargo test --lib live_roughtime -- --ignored --nocapture` queries the default
-  servers and verifies every response.
+  Roughtime servers and verifies every response, `live_nts` the NTS ones, and `live_trusted_time`
+  both together as the signer uses them.
 
 ### Spreading trusted time across a cluster
 
-Every signer that keeps the default list reads time from the same five servers. If three of them are
+Every signer that keeps the default lists reads time from the same ten servers. If eight of them are
 unreachable for longer than the horizon allows, every such signer stops signing blocks and attestations
-at the same moment. In a cluster where DVTEE holds enough shares that the threshold needs it, the
+at the same moment. Two protocol families with separate operators make that much less likely than with
+Roughtime alone, but it is still a shared dependency. In a cluster where DVTEE holds enough shares that the threshold needs it, the
 validators go offline together.
 
 * **Use different lists.** The operators in one cluster shouldn't all use the default list. Each
-  should configure their own `--roughtime-server` list and `--roughtime-quorum` (in a guest:
-  `scripts/make-provision-disk.sh -R servers.txt -Q n`), so that no set of `quorum` servers is shared
+  should configure their own `--roughtime-server` and `--nts-server` lists and `--roughtime-quorum`
+  (in a guest: `scripts/make-provision-disk.sh -R roughtime.txt -N nts.txt -Q n`), so that no set of `quorum` servers is shared
   by everyone. A longer list with the same quorum also helps: safety needs fewer than `quorum` liars,
   whatever the length, while liveness needs only `quorum` answers.
 * **Use different network paths.** Different servers behind one provider, region or upstream can
   still fail together.
 * **Watch it.** `dvtee_roughtime_server_up` and `dvtee_roughtime_agreeing` (see Metrics) show a
   quorum thinning out before signing stops.
-* **The structural fix** is a second time source that doesn't depend on Roughtime: timestamps from the
-  cluster's other signers (peer-witness time, planned, see
+* **The structural fix** is a time source that doesn't depend on public servers at all: timestamps
+  from the cluster's other signers (peer-witness time, planned, see
   [docs/cluster-edits.md](../docs/cluster-edits.md)).
 
 Restarting or upgrading DVTEE guests safely, one per cluster at a time and not during non-finality, is in
@@ -352,11 +374,11 @@ never keys, pubkeys or tokens. It is not served in keymanager import mode. In a 
 | `dvtee_horizon_epoch` | gauge | Highest epoch signable on the last trusted reading |
 | `dvtee_trusted_time_age_seconds` | gauge | Guest time since the last quorum reading |
 | `dvtee_trusted_time_ok` | gauge | 1 while the last reading is set and not expired |
-| `dvtee_roughtime_quorum` | gauge | Servers that must agree |
+| `dvtee_roughtime_quorum` | gauge | Time servers, Roughtime and NTS, that must agree |
 | `dvtee_roughtime_agreeing` | gauge | Servers in the last measurement's agreeing set (0 without a quorum) |
-| `dvtee_roughtime_measurements_total{result}` | counter | Measurements, `ok` or `failed` |
-| `dvtee_roughtime_server_up{server}` | gauge | 1 if the server's last answer verified |
-| `dvtee_roughtime_server_rtt_seconds{server}` | gauge | Round trip of its last verified answer |
+| `dvtee_roughtime_measurements_total{result}` | counter | Measurements of both families together, `ok` or `failed` |
+| `dvtee_roughtime_server_up{server,kind}` | gauge | 1 if the server's last answer verified; `kind` is `roughtime` or `nts` |
+| `dvtee_roughtime_server_rtt_seconds{server,kind}` | gauge | Round trip of its last verified answer |
 
 The anti-rollback metrics appear only when anti-rollback is on. For a restart or an image upgrade,
 the signer is back once `dvtee_sign_requests_total{result="signed"}` rises for blocks or attestations,

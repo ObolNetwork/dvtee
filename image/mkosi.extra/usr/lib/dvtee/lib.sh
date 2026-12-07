@@ -11,7 +11,7 @@
 DVTEE_DATA=${DVTEE_DATA:-/var/lib/dvtee}
 
 # Every path the provisioning archive may contain.
-DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|metrics))$'
+DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|nts-servers|metrics))$'
 
 dvtee_fail() {
 	echo "dvtee: $*" >&2
@@ -68,6 +68,24 @@ dvtee_check_roughtime_servers() {
 	((n >= 1 && n <= 16)) || { dvtee_fail "$f must list 1 to 16 servers"; return 1; }
 }
 
+# NTS servers ($1): one host or host:port per line, 1 to 16 lines, or the
+# single line `none` to turn NTS off. The signer parses each fully.
+dvtee_check_nts_servers() {
+	local f=$1 line n=0 none=''
+	dvtee_check_text "$f" 4096 || return 1
+	while IFS= read -r line || [[ -n $line ]]; do
+		if [[ $line == none ]]; then
+			none=1
+		else
+			[[ $line =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] \
+				|| { dvtee_fail "$f: invalid server line (want host or host:port, or none)"; return 1; }
+		fi
+		n=$((n + 1))
+	done <"$f"
+	((n >= 1 && n <= 16)) || { dvtee_fail "$f must list 1 to 16 servers"; return 1; }
+	[[ -z $none ]] || ((n == 1)) || { dvtee_fail "$f: none must be the only line"; return 1; }
+}
+
 # Validates a data dir layout ($1): config/ and validator_keys/.
 dvtee_check_config() {
 	local d=$1 c=$1/config k=$1/validator_keys net f n=0
@@ -98,6 +116,9 @@ dvtee_check_config() {
 	fi
 	if [[ -e $c/roughtime-servers ]]; then
 		dvtee_check_roughtime_servers "$c/roughtime-servers" || return 1
+	fi
+	if [[ -e $c/nts-servers ]]; then
+		dvtee_check_nts_servers "$c/nts-servers" || return 1
 	fi
 	if [[ -e $c/roughtime-quorum ]]; then
 		# The signer checks it against the server count (and >= 2 on public networks).
@@ -166,6 +187,12 @@ dvtee_build_args() {
 		while IFS= read -r server || [[ -n $server ]]; do
 			DVTEE_ARGS+=(--roughtime-server "$server")
 		done <"$c/roughtime-servers"
+	fi
+	if [[ -e $c/nts-servers ]]; then
+		local nts
+		while IFS= read -r nts || [[ -n $nts ]]; do
+			DVTEE_ARGS+=(--nts-server "$nts")
+		done <"$c/nts-servers"
 	fi
 	if [[ -e $c/roughtime-quorum ]]; then
 		DVTEE_ARGS+=(--roughtime-quorum "$(<"$c/roughtime-quorum")")

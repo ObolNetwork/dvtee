@@ -34,6 +34,7 @@ struct Histogram {
 
 #[derive(Default)]
 struct ServerStat {
+    kind: &'static str,
     up: bool,
     rtt: Option<f64>,
 }
@@ -118,6 +119,7 @@ impl Metrics {
         }
         for s in &m.servers {
             let stat = r.servers.entry(s.address.clone()).or_default();
+            stat.kind = s.kind;
             stat.up = s.result.is_ok();
             if let Ok(rtt) = s.result {
                 stat.rtt = Some(rtt.as_secs_f64());
@@ -227,7 +229,7 @@ impl Metrics {
                     &mut o,
                     "dvtee_trusted_time_age_seconds",
                     "gauge",
-                    "Guest time since the last Roughtime quorum reading.",
+                    "Guest time since the last trusted-time quorum reading.",
                 );
                 let _ = writeln!(o, "dvtee_trusted_time_age_seconds {}", age.as_secs_f64());
             }
@@ -245,7 +247,7 @@ impl Metrics {
                     &mut o,
                     "dvtee_roughtime_quorum",
                     "gauge",
-                    "Roughtime servers that must agree.",
+                    "Time servers, Roughtime and NTS, that must agree.",
                 );
                 let _ = writeln!(o, "dvtee_roughtime_quorum {q}");
             }
@@ -262,7 +264,7 @@ impl Metrics {
                 &mut o,
                 "dvtee_roughtime_measurements_total",
                 "counter",
-                "Roughtime measurements by result.",
+                "Trusted-time measurements (Roughtime and NTS together) by result.",
             );
             let _ = writeln!(
                 o,
@@ -278,13 +280,14 @@ impl Metrics {
                 &mut o,
                 "dvtee_roughtime_server_up",
                 "gauge",
-                "1 if the server's last answer verified.",
+                "1 if the server's last answer verified; kind is roughtime or nts.",
             );
             for (addr, s) in &r.servers {
                 let _ = writeln!(
                     o,
-                    "dvtee_roughtime_server_up{{server=\"{}\"}} {}",
+                    "dvtee_roughtime_server_up{{server=\"{}\",kind=\"{}\"}} {}",
                     esc(addr),
+                    s.kind,
                     u8::from(s.up)
                 );
             }
@@ -298,8 +301,9 @@ impl Metrics {
                 if let Some(rtt) = s.rtt {
                     let _ = writeln!(
                         o,
-                        "dvtee_roughtime_server_rtt_seconds{{server=\"{}\"}} {rtt}",
-                        esc(addr)
+                        "dvtee_roughtime_server_rtt_seconds{{server=\"{}\",kind=\"{}\"}} {rtt}",
+                        esc(addr),
+                        s.kind
                     );
                 }
             }
@@ -379,10 +383,12 @@ mod tests {
             servers: vec![
                 ServerOutcome {
                     address: "a.example:2002".into(),
+                    kind: "roughtime",
                     result: Ok(Duration::from_millis(20)),
                 },
                 ServerOutcome {
-                    address: "b.example:2002".into(),
+                    address: "b.example:4460".into(),
+                    kind: "nts",
                     result: Err("timeout".into()),
                 },
             ],
@@ -406,9 +412,9 @@ mod tests {
             "dvtee_roughtime_quorum 3",
             "dvtee_roughtime_agreeing 4",
             "dvtee_roughtime_measurements_total{result=\"ok\"} 1",
-            "dvtee_roughtime_server_up{server=\"a.example:2002\"} 1",
-            "dvtee_roughtime_server_up{server=\"b.example:2002\"} 0",
-            "dvtee_roughtime_server_rtt_seconds{server=\"a.example:2002\"} 0.02",
+            "dvtee_roughtime_server_up{server=\"a.example:2002\",kind=\"roughtime\"} 1",
+            "dvtee_roughtime_server_up{server=\"b.example:4460\",kind=\"nts\"} 0",
+            "dvtee_roughtime_server_rtt_seconds{server=\"a.example:2002\",kind=\"roughtime\"} 0.02",
         ] {
             assert!(out.contains(want), "missing {want:?} in\n{out}");
         }

@@ -37,6 +37,7 @@ allow = [
     "ISC",          # ring, rustls-webpki, untrusted
     "MIT",
     "Unicode-3.0",  # unicode-ident, unicode-normalization (Unicode data tables)
+    "CDLA-Permissive-2.0", # webpki-roots (Mozilla's CA list, data), for NTS-KE's TLS
 ]
 confidence-threshold = 0.9
 exceptions = []
