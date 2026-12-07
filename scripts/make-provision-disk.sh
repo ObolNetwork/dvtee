@@ -10,7 +10,7 @@
 #   scripts/make-provision-disk.sh -o prov.img -k validator_keys/ \
 #       -c config.yaml -g 0x<genesis validators root> [-s localhost,127.0.0.1] \
 #       [-K knownClients.txt] [-L cluster-lock.json] [-T tokens.txt] [-l debug]
-#       [-R roughtime-servers.txt] [-N nts-servers.txt] [-Q quorum] [-M]
+#       [-R roughtime-servers.txt] [-N nts-servers.txt] [-Q quorum] [-M] [-P proposer-config.json] [-F]
 #   scripts/make-provision-disk.sh -o prov.img -I -n hoodi -T tokens.txt [-s ...] [-K ...]
 #
 # -R: this operator's own Roughtime servers, one BASE64KEY@host:port per line
@@ -19,6 +19,10 @@
 # Roughtime and NTS together, must agree. Operators in one cluster should not
 # all use the same lists (see signer/README.md).
 # -M: serve metrics on the guest's port 9002 (launch-snp-guest.sh --metrics-addr).
+# -F: let a pinned proposer config's fee recipients replace the lock's (off by
+# default: then a threshold-signed config pins gas limit and builders only).
+# -P: charon's vc-config/proposer-config.json. Pinned only if a threshold of the
+# lock's operators signed it (revision 1 or later); revision 0 is ignored.
 #
 # -I (keymanager import): no keys on this disk. The guest starts with none and
 # takes them from `charon dkg --keymanager-address`, then the cluster lock;
@@ -30,8 +34,8 @@ set -euo pipefail
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" >&2; exit 2; }
 
 out='' keys='' import='' net='' cfg='' gvr='' sans='' known='' lock='' tokens='' level=''
-rservers='' nservers='' rquorum='' metrics=''
-while getopts o:k:In:c:g:s:K:L:T:l:R:N:Q:Mh opt; do
+rservers='' nservers='' rquorum='' metrics='' pconfig='' pfees=''
+while getopts o:k:In:c:g:s:K:L:T:l:R:N:Q:MP:Fh opt; do
 	case $opt in
 	o) out=$OPTARG ;;
 	k) keys=$OPTARG ;;
@@ -48,6 +52,8 @@ while getopts o:k:In:c:g:s:K:L:T:l:R:N:Q:Mh opt; do
 	N) nservers=$OPTARG ;;
 	Q) rquorum=$OPTARG ;;
 	M) metrics=on ;;
+	F) pfees=on ;;
+	P) pconfig=$OPTARG ;;
 	*) usage ;;
 	esac
 done
@@ -92,6 +98,8 @@ fi
 [[ -z $nservers ]] || cp "$nservers" "$stage/config/nts-servers"
 [[ -z $rquorum ]] || printf '%s\n' "$rquorum" >"$stage/config/roughtime-quorum"
 [[ -z $metrics ]] || printf 'on\n' >"$stage/config/metrics"
+[[ -z $pconfig ]] || cp "$pconfig" "$stage/config/proposer-config.json"
+[[ -z $pfees ]] || printf 'on\n' >"$stage/config/proposer-config-fee-recipients"
 chmod -R u=rwX,go= "$stage"
 # The same checks the guest runs, so a bad disk fails here rather than at boot.
 # shellcheck source-path=SCRIPTDIR source=../image/mkosi.extra/usr/lib/dvtee/lib.sh

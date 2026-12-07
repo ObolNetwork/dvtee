@@ -12,6 +12,7 @@ pub mod network;
 pub mod nts;
 pub mod pins;
 pub mod platform;
+pub mod proposer_config;
 pub mod roughtime;
 pub mod signing;
 pub mod slashing;

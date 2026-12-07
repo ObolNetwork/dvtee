@@ -215,13 +215,16 @@ check "start: debug log level" grep -qx 'RUST_LOG=dvtee=debug,tower_http=info' "
 prov_env hoodi
 echo '{"lock_hash":"0x00"}' >"$T/lock.json"
 echo "vc $(printf 'a%.0s' {1..40})" >"$T/tokens.txt"
-"$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -n hoodi -K /dev/null -L "$T/lock.json" -T "$T/tokens.txt" 2>/dev/null
+echo '{"revision":1}' >"$T/proposer-config.json"
+"$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -n hoodi -K /dev/null -L "$T/lock.json" -T "$T/tokens.txt" -P "$T/proposer-config.json" -F 2>/dev/null
 check "provision: preset network accepted" run_provision "$PSTATE/prov.img"
 check "start: runs (preset)" run_start
 args=$(tr '\n' ' ' <"$PSTATE/serve-args" 2>/dev/null)
 check "start: preset network" grep -q -- '--network hoodi' <<<"$args"
 check "start: known clients" grep -q -- "--tls-known-clients $PSTATE/data/config/knownClients.txt" <<<"$args"
 check "start: cluster lock" grep -q -- "--cluster-lock $PSTATE/data/config/cluster-lock.json" <<<"$args"
+check "start: proposer config" grep -q -- "--proposer-config $PSTATE/data/config/proposer-config.json" <<<"$args"
+check "start: proposer config fee recipients (opt-in)" grep -q -- "--proposer-config-fee-recipients" <<<"$args"
 check "start: auth tokens" grep -q -- "--auth-token-file $PSTATE/data/config/tokens.txt" <<<"$args"
 check "start: default log level" grep -qx 'RUST_LOG=dvtee=info,tower_http=warn' "$PSTATE/serve-env"
 
@@ -274,6 +277,13 @@ good_tree() { # a valid layout in $1
 	echo hoodi >"$1/config/network"
 }
 
+d=$T/h-pcbin; good_tree "$d"; printf '{\001}' >"$d/config/proposer-config.json"
+tar_of "$d" "$T/pcbin.tar" validator_keys config
+reject "a proposer config that is not text" "$T/pcbin.tar"
+d=$T/h-pcname; good_tree "$d"; echo '{}' >"$d/config/proposer-config-revision-2.json"
+tar_of "$d" "$T/pcname.tar" validator_keys config
+reject "another file next to the proposer config" "$T/pcname.tar"
+
 d=$T/h-symlink; good_tree "$d"; ln -s /etc/shadow "$d/config/knownClients.txt"
 tar_of "$d" "$T/symlink.tar" validator_keys config
 reject "a symlink" "$T/symlink.tar"
@@ -315,6 +325,9 @@ reject "an empty NTS server list" "$T/ntsempty.tar"
 d=$T/h-metrics; good_tree "$d"; echo '0.0.0.0:9000' >"$d/config/metrics"
 tar_of "$d" "$T/metrics.tar" validator_keys config
 reject "a metrics setting other than on" "$T/metrics.tar"
+d=$T/h-pfees; good_tree "$d"; echo 'yes' >"$d/config/proposer-config-fee-recipients"
+tar_of "$d" "$T/pfees.tar" validator_keys config
+reject "a proposer-config-fee-recipients setting other than on" "$T/pfees.tar"
 
 d=$T/h-hardlink; good_tree "$d"; ln "$d/config/network" "$d/config/knownClients.txt"
 tar_of "$d" "$T/hardlink.tar" validator_keys config

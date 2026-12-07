@@ -51,6 +51,10 @@ pub enum Role {
     /// Keymanager import (`--keymanager-import`): the one-time key import
     /// and cluster lock upload. Grants no signing.
     Import,
+    /// Uploading a newer operator-signed proposer config
+    /// (`POST /dvtee/v1/proposer-config`). Grants no signing; the document's
+    /// own signatures are what make it count.
+    Config,
 }
 
 impl Role {
@@ -60,6 +64,7 @@ impl Role {
             "exit" => Some(Self::Exit),
             "deposit" => Some(Self::Deposit),
             "import" => Some(Self::Import),
+            "config" => Some(Self::Config),
             _ => None,
         }
     }
@@ -69,8 +74,9 @@ impl Role {
         let mut roles = s
             .split(',')
             .map(|r| {
-                Self::parse(r)
-                    .with_context(|| format!("unknown role {r:?} (duties, exit, deposit, import)"))
+                Self::parse(r).with_context(|| {
+                    format!("unknown role {r:?} (duties, exit, deposit, import, config)")
+                })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         roles.sort();
@@ -84,6 +90,7 @@ impl Role {
             Self::Exit => "exit",
             Self::Deposit => "deposit",
             Self::Import => "import",
+            Self::Config => "config",
         }
     }
 }

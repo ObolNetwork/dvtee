@@ -65,6 +65,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/eth2/sign/{identifier}",
             post(sign).layer(DefaultBodyLimit::max(SIGN_BODY_LIMIT)),
+        )
+        .route(
+            "/dvtee/v1/proposer-config",
+            get(proposer_config_get)
+                .post(proposer_config_post)
+                .layer(DefaultBodyLimit::max(
+                    crate::proposer_config::MAX_JSON_BYTES,
+                )),
         );
     if let Some(tokens) = state.tokens.clone() {
         eth2 = eth2.route_layer(axum::middleware::from_fn_with_state(
@@ -118,6 +126,115 @@ fn parse_pubkey(s: &str) -> Option<[u8; 48]> {
         .ok()
 }
 
+/// Which configured credential, if any, lacks `role`. Every configured kind
+/// (pinned client certificates, tokens) must grant it.
+fn denied(
+    st: &AppState,
+    client: Option<Extension<ClientFingerprint>>,
+    token: Option<Extension<TokenRoles>>,
+    role: Role,
+) -> Option<&'static str> {
+    if let Some(roles) = &st.roles
+        && !client
+            .and_then(|Extension(ClientFingerprint(fp))| fp)
+            .is_some_and(|fp| roles.allows(&fp, role))
+    {
+        Some("client certificate")
+    } else if st.tokens.is_some()
+        && !token.is_some_and(|Extension(TokenRoles(r))| r.contains(&role))
+    {
+        Some("token")
+    } else {
+        None
+    }
+}
+
+fn proposer_config_json(c: &crate::proposer_config::ProposerConfig) -> serde_json::Value {
+    json!({
+        "revision": c.revision,
+        "revision_hash": format!("0x{}", hex::encode(c.hash)),
+        "signers": c.signers,
+        "gas_limit": c.gas_limit.to_string(),
+        "builders": c.builders.as_ref().map(|b| b.urls.clone()).unwrap_or_default(),
+    })
+}
+
+/// The pinned operator-signed proposer config: `{"revision": null}` when
+/// none is pinned.
+async fn proposer_config_get(
+    State(st): State<Arc<AppState>>,
+    client: Option<Extension<ClientFingerprint>>,
+    token: Option<Extension<TokenRoles>>,
+) -> Response {
+    if let Some(credential) = denied(&st, client, token, Role::Config) {
+        return error(
+            StatusCode::FORBIDDEN,
+            format!("{credential} lacks the \"config\" role"),
+        );
+    }
+    match st.pins.as_ref().and_then(|p| p.proposer_config()) {
+        Some(c) => Json(proposer_config_json(&c)).into_response(),
+        None => Json(json!({"revision": null})).into_response(),
+    }
+}
+
+/// Pins a newer operator-signed proposer config. The document must verify
+/// against the pinned lock (threshold of operator signatures); the unsigned
+/// revision 0, an older revision, or another document with the pinned
+/// revision number are refused. The credential only needs the `config` role:
+/// what makes the document count is the operators' signatures.
+async fn proposer_config_post(
+    State(st): State<Arc<AppState>>,
+    client: Option<Extension<ClientFingerprint>>,
+    token: Option<Extension<TokenRoles>>,
+    body: Bytes,
+) -> Response {
+    if let Some(credential) = denied(&st, client, token, Role::Config) {
+        tracing::warn!(credential, "rejected proposer config upload");
+        return error(
+            StatusCode::FORBIDDEN,
+            format!("{credential} lacks the \"config\" role"),
+        );
+    }
+    let Some(pins) = st.pins.clone() else {
+        return error(
+            StatusCode::CONFLICT,
+            "no cluster lock is pinned; a proposer config is checked against it",
+        );
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let config = match pins.verify_proposer_config(&body) {
+            Err(e) => return Err((StatusCode::BAD_REQUEST, e)),
+            Ok(None) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "revision 0 is unsigned; only an operator-signed revision can be pinned".into(),
+                ));
+            }
+            Ok(Some(c)) => c,
+        };
+        let view = proposer_config_json(&config);
+        let revision = config.revision;
+        pins.offer(config, &body)
+            .map(|o| (o, view, revision))
+            .map_err(|e| (StatusCode::CONFLICT, e))
+    })
+    .await;
+    match result {
+        Ok(Ok((offer, view, revision))) => {
+            if offer == crate::pins::Offer::Pinned {
+                st.metrics.set_proposer_config_revision(revision);
+            }
+            Json(view).into_response()
+        }
+        Ok(Err((status, msg))) => {
+            tracing::warn!(%status, error = %msg, "refused proposer config upload");
+            error(status, msg)
+        }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn sign(
     State(st): State<Arc<AppState>>,
     Path(identifier): Path<String>,
@@ -153,20 +270,7 @@ async fn sign(
 
     // Every configured credential must grant the request's role.
     let role = required_role(&req.body);
-    let denied = if let Some(roles) = &st.roles
-        && !client
-            .and_then(|Extension(ClientFingerprint(fp))| fp)
-            .is_some_and(|fp| roles.allows(&fp, role))
-    {
-        Some("client certificate")
-    } else if st.tokens.is_some()
-        && !token.is_some_and(|Extension(TokenRoles(r))| r.contains(&role))
-    {
-        Some("token")
-    } else {
-        None
-    };
-    if let Some(credential) = denied {
+    if let Some(credential) = denied(&st, client, token, role) {
         let msg = format!(
             "{credential} lacks the {:?} role for this request",
             role.name()

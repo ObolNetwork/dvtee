@@ -233,6 +233,20 @@ struct ServeArgs {
     /// pinned.
     #[arg(long, env = "DVTEE_CLUSTER_LOCK")]
     cluster_lock: Option<PathBuf>,
+    /// Charon v2 proposer-config.json to pin, if a threshold of the lock's
+    /// operators signed it (revision 1 or later). Registrations, proposer
+    /// preferences and builder request auths must then match its gas limit and
+    /// builders; its fee recipients apply only with
+    /// --proposer-config-fee-recipients. The unsigned revision 0 is
+    /// ignored, and only a higher signed revision replaces a pinned one (also
+    /// over `POST /dvtee/v1/proposer-config`). Needs a pinned cluster lock.
+    #[arg(long, env = "DVTEE_PROPOSER_CONFIG")]
+    proposer_config: Option<PathBuf>,
+    /// Let a pinned proposer config's fee recipients replace the cluster
+    /// lock's. Off by default: then only a new lock, which every operator
+    /// signs, changes where fees go; with it, a threshold of operators can.
+    #[arg(long, env = "DVTEE_PROPOSER_CONFIG_FEE_RECIPIENTS")]
+    proposer_config_fee_recipients: bool,
     /// Anti-rollback start floor and horizon from Roughtime (see README).
     /// Defaults to on for mainnet, hoodi and sepolia, and off for devnets. It
     /// can only be turned off for a public network in an insecure-dev build.
@@ -383,6 +397,27 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     let key_list: Vec<[u8; 48]> = keys.keys().copied().collect();
     let pins = Pins::load_or_pin(&args.data_dir, args.cluster_lock.as_deref(), &key_list)?;
+    if let Some(p) = &pins {
+        p.allow_config_fee_recipients(args.proposer_config_fee_recipients);
+    } else if args.proposer_config_fee_recipients {
+        bail!("--proposer-config-fee-recipients needs a pinned cluster lock (--cluster-lock)");
+    }
+    match (&pins, &args.proposer_config) {
+        (Some(p), Some(path)) => p.offer_file(path)?,
+        (None, Some(_)) => bail!("--proposer-config needs a pinned cluster lock (--cluster-lock)"),
+        _ => {}
+    }
+    if let Some(c) = pins.as_ref().and_then(|p| p.proposer_config()) {
+        tracing::info!(
+            revision = c.revision,
+            revision_hash = %format!("0x{}", hex::encode(c.hash)),
+            signers = ?c.signers,
+            gas_limit = c.gas_limit,
+            config_fee_recipients = args.proposer_config_fee_recipients,
+            "pinned to an operator-signed proposer config: gas limit and builders are fixed"
+        );
+        metrics.set_proposer_config_revision(c.revision);
+    }
     match &pins {
         Some(p) => tracing::info!(
             lock_hash = %format!("0x{}", hex::encode(p.lock_hash)),

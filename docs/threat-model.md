@@ -75,6 +75,12 @@ A maintainer key cannot admit an image or move a share.
 
 - Pre-Gloas blocks are signed as headers, so their fee recipient can't be checked. From Gloas, the
   self-built payload's fee recipient is checked.
+- Gas limits and direct builders are only pinned once the operators sign a proposer config revision
+  (`charon alpha proposer edit`). Until then the host's validator client chooses them; charon's
+  unsigned revision 0 doesn't count.
+- Fee recipients come from the cluster lock, which every operator signs. An operator can opt in
+  (`--proposer-config-fee-recipients`) to let a signed proposer config change them, which lowers that
+  bar from every operator to the lock's threshold.
 - A signer without mTLS or tokens checks no client roles. Lodestar supports neither, so it relies on
   network isolation.
 - The trusted clock comes from servers outside the cluster until peer timestamps exist.
