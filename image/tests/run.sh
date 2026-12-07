@@ -247,15 +247,20 @@ RT1='AW5uAoTSTDfG5NfY1bTh08GUnOqlRb+HVhbJ3ODJvsE=@roughtime.int08h.com:2002'
 RT2='S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI=@roughtime.se:2002'
 RT3='iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA=@time.txryan.com:2002'
 printf '%s\n' "$RT1" "$RT2" "$RT3" >"$T/roughtime-servers.txt"
-check "make-provision-disk: roughtime servers, quorum and metrics" \
-	"$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -n hoodi -R "$T/roughtime-servers.txt" -Q 2 -M
+printf '%s\n' nts.netnod.se ptbtime1.ptb.de:4460 >"$T/nts-servers.txt"
+check "make-provision-disk: roughtime and NTS servers, quorum and metrics" \
+	"$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -n hoodi -R "$T/roughtime-servers.txt" -N "$T/nts-servers.txt" -Q 2 -M
 check "provision: roughtime and metrics disk accepted" run_provision "$PSTATE/prov.img"
 check "start: runs (roughtime)" run_start
 args=$(tr '\n' ' ' <"$PSTATE/serve-args" 2>/dev/null)
 check "start: each roughtime server" grep -q -- "--roughtime-server $RT1 --roughtime-server $RT2 --roughtime-server $RT3" <<<"$args"
 check "start: roughtime quorum" grep -q -- '--roughtime-quorum 2' <<<"$args"
+check "start: each NTS server" grep -q -- '--nts-server nts.netnod.se --nts-server ptbtime1.ptb.de:4460' <<<"$args"
 check "start: metrics listener" grep -q -- '--metrics-listen 0.0.0.0:9002' <<<"$args"
 check "make-provision-disk: bad roughtime line refused" fails "$MKDISK" -o "$PSTATE/x.img" -k "$KEYS" -n hoodi -R "$T/import-tokens.txt"
+printf 'none\n' >"$T/nts-none.txt"
+check "make-provision-disk: NTS off" "$MKDISK" -o "$PSTATE/x.img" -k "$KEYS" -n hoodi -N "$T/nts-none.txt"
+check "make-provision-disk: bad NTS line refused" fails "$MKDISK" -o "$PSTATE/x.img" -k "$KEYS" -n hoodi -N "$T/roughtime-servers.txt"
 check "make-provision-disk: bad quorum refused" fails "$MKDISK" -o "$PSTATE/x.img" -k "$KEYS" -n hoodi -Q 0
 
 # Hostile archives: each must be rejected and leave no marker.
@@ -295,6 +300,18 @@ reject "an empty roughtime server list" "$T/rtempty.tar"
 d=$T/h-rtq; good_tree "$d"; echo '3 --anti-rollback=false' >"$d/config/roughtime-quorum"
 tar_of "$d" "$T/rtq.tar" validator_keys config
 reject "an invalid roughtime quorum" "$T/rtq.tar"
+d=$T/h-ntsflag; good_tree "$d"; printf '%s\n' "nts.netnod.se --anti-rollback=false" >"$d/config/nts-servers"
+tar_of "$d" "$T/ntsflag.tar" validator_keys config
+reject "an NTS line carrying a flag" "$T/ntsflag.tar"
+d=$T/h-ntsmany; good_tree "$d"; for i in $(seq 17); do echo "nts$i.example"; done >"$d/config/nts-servers"
+tar_of "$d" "$T/ntsmany.tar" validator_keys config
+reject "more than 16 NTS servers" "$T/ntsmany.tar"
+d=$T/h-ntsnone; good_tree "$d"; printf '%s\n' none nts.netnod.se >"$d/config/nts-servers"
+tar_of "$d" "$T/ntsnone.tar" validator_keys config
+reject "none next to an NTS server" "$T/ntsnone.tar"
+d=$T/h-ntsempty; good_tree "$d"; : >"$d/config/nts-servers"
+tar_of "$d" "$T/ntsempty.tar" validator_keys config
+reject "an empty NTS server list" "$T/ntsempty.tar"
 d=$T/h-metrics; good_tree "$d"; echo '0.0.0.0:9000' >"$d/config/metrics"
 tar_of "$d" "$T/metrics.tar" validator_keys config
 reject "a metrics setting other than on" "$T/metrics.tar"

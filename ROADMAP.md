@@ -185,8 +185,9 @@ Cluster shape guidance that follows from this:
    `clock_epoch + k + 1`, plus votes with a source before `clock_epoch + k` (surround votes). Anything
    signed before the restart is then below the floor, whatever the disk says. The cost is about three
    epochs of missed duties per restart for one signer (k = 1), which the cluster covers.
-   * The trusted clock is a quorum of Roughtime servers with pinned keys (3 of 5 independent operators
-     by default). The guest's clock, which the host controls without SecureTSC, only expires a
+   * The trusted clock is a quorum of time servers of two protocol families: Roughtime with pinned
+     keys and NTS (RFC 8915) authenticated by WebPKI certificates (3 of 10 independent servers by
+     default, five of each). The guest's clock, which the host controls without SecureTSC, only expires a
      reading; it never moves the horizon forward.
    * Signed timestamps from the other signers in the cluster remain an option that needs no outside
      servers.
@@ -297,10 +298,10 @@ Cluster shape guidance that follows from this:
 
 **Phase 3: hardening the state**
 
-* **Anti-rollback for slashing protection** (design choice 5): done with a Roughtime quorum, the
-  "never more than `k` epochs ahead" rule and the start floor. Still open: timestamps from the
-  cluster's other signers as a second source, and SNP SecureTSC (Genoa and later) to keep signing
-  through short Roughtime outages.
+* **Anti-rollback for slashing protection** (design choice 5): done with a quorum of Roughtime and
+  NTS servers, the "never more than `k` epochs ahead" rule and the start floor. Still open:
+  timestamps from the cluster's other signers as a source that needs no public servers, and SNP
+  SecureTSC (Genoa and later) to keep signing through short time-server outages.
 * **Rollback after a reshare.** A restored disk can bring back a retired share. Tombstones and the share
   generation must be covered by the same protection as the watermarks.
 * **Metrics, off by default (built).** `--metrics-listen` serves Prometheus metrics on a listener of its
@@ -361,7 +362,7 @@ The honest state today. None of these are hidden; most are planned in the phases
 | Attestation verification | `verify-evidence` verifies SNP evidence offline: the AMD chain with the Milan, Genoa and Turin ARKs pinned, the report signature, the VCEK's TCB and chip id, guest policy and VMPL, the binding and the measurement. It verifies live reports from our guests on a Milan host. Not checked: AMD's CRL, the configfs-tsm `auxblob` certificate table on a real host, and TDX quote signatures. |
 | Minimum TCB | `sealing-key` mixes a pinned minimum TCB into the SNP key. `verify-evidence --min-tcb` takes the same value and checks the reported and committed TCB against it, component by component. Both run on hardware, pinned to the host's current TCB. |
 | Guest image | The 2024 Alpine image is unsafe for keys (see Findings). The mkosi image (`image/`) builds in CI on two runners from separate checkouts, byte-identical, and runs on SNP hardware. Keys reach it through the one-time keymanager import over attested TLS; a host-readable first-boot disk remains for tests. |
-| Anti-rollback | Start floor and horizon from a Roughtime quorum (design choice 5), on by default for public networks. It covers slashing watermarks only, not tombstones or share generations (cluster edits are not built). It depends on outbound UDP to the Roughtime servers, and three of the five defaults must answer. Without a quorum, blocks and attestations stop. Not yet run in the e2e devnet; on Hoodi it holds back signing for about three epochs after every start, as designed. |
+| Anti-rollback | Start floor and horizon from a quorum of Roughtime and NTS servers (design choice 5), on by default for public networks. It covers slashing watermarks only, not tombstones or share generations (cluster edits are not built). It depends on outbound UDP to the Roughtime servers, and three of the five defaults must answer. Without a quorum, blocks and attestations stop. Not yet run in the e2e devnet; on Hoodi it holds back signing for about three epochs after every start, as designed. |
 | Cluster edits | Not implemented. Recover, the reshare family with guests, ceremony orders and tombstones are designed in [docs/cluster-edits.md](docs/cluster-edits.md). Watermarks are stored per share pubkey, so a reshare would start them empty until they are keyed by validator. |
 | Forks | Gloas types implemented against consensus-specs v1.7.0-beta.4 and remote-signing-api v1.4.0, checked against the spec tests, go-eth2-client and Web3Signer's examples, and run on a Gloas devnet: Lighthouse, Teku, Lodestar and Prysm each signed every Gloas kind they use through dvtee in a charon cluster, with no rejections, and every PTC vote was included. Gloas is still changing upstream, so each spec release needs re-checking. |
 | Exits | `VOLUNTARY_EXIT` needs a client certificate or token with the `exit` role, and is not rate limited. In a DV each signer holds one share, so an exit needs a threshold of operators to sign. A `knownClients` line without roles still gets `exit`, for compatibility. A signer with neither mTLS nor tokens checks no roles. Exits authorised by a party other than the operators are an open design item. |

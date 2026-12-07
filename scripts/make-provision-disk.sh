@@ -10,12 +10,14 @@
 #   scripts/make-provision-disk.sh -o prov.img -k validator_keys/ \
 #       -c config.yaml -g 0x<genesis validators root> [-s localhost,127.0.0.1] \
 #       [-K knownClients.txt] [-L cluster-lock.json] [-T tokens.txt] [-l debug]
-#       [-R roughtime-servers.txt] [-Q quorum] [-M]
+#       [-R roughtime-servers.txt] [-N nts-servers.txt] [-Q quorum] [-M]
 #   scripts/make-provision-disk.sh -o prov.img -I -n hoodi -T tokens.txt [-s ...] [-K ...]
 #
 # -R: this operator's own Roughtime servers, one BASE64KEY@host:port per line
-# (1 to 16), instead of the defaults; -Q: how many must agree. Operators in
-# one cluster should not all use the same list (see signer/README.md).
+# (1 to 16), instead of the defaults; -N: its own NTS servers, one host or
+# host:port per line (1 to 16), or `none`; -Q: how many time servers,
+# Roughtime and NTS together, must agree. Operators in one cluster should not
+# all use the same lists (see signer/README.md).
 # -M: serve metrics on the guest's port 9002 (launch-snp-guest.sh --metrics-addr).
 #
 # -I (keymanager import): no keys on this disk. The guest starts with none and
@@ -28,8 +30,8 @@ set -euo pipefail
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" >&2; exit 2; }
 
 out='' keys='' import='' net='' cfg='' gvr='' sans='' known='' lock='' tokens='' level=''
-rservers='' rquorum='' metrics=''
-while getopts o:k:In:c:g:s:K:L:T:l:R:Q:Mh opt; do
+rservers='' nservers='' rquorum='' metrics=''
+while getopts o:k:In:c:g:s:K:L:T:l:R:N:Q:Mh opt; do
 	case $opt in
 	o) out=$OPTARG ;;
 	k) keys=$OPTARG ;;
@@ -43,6 +45,7 @@ while getopts o:k:In:c:g:s:K:L:T:l:R:Q:Mh opt; do
 	T) tokens=$OPTARG ;;
 	l) level=$OPTARG ;;
 	R) rservers=$OPTARG ;;
+	N) nservers=$OPTARG ;;
 	Q) rquorum=$OPTARG ;;
 	M) metrics=on ;;
 	*) usage ;;
@@ -86,6 +89,7 @@ fi
 [[ -z $level ]] || printf '%s\n' "$level" >"$stage/config/log-level"
 [[ -z $import ]] || printf 'on\n' >"$stage/config/keymanager-import"
 [[ -z $rservers ]] || cp "$rservers" "$stage/config/roughtime-servers"
+[[ -z $nservers ]] || cp "$nservers" "$stage/config/nts-servers"
 [[ -z $rquorum ]] || printf '%s\n' "$rquorum" >"$stage/config/roughtime-quorum"
 [[ -z $metrics ]] || printf 'on\n' >"$stage/config/metrics"
 chmod -R u=rwX,go= "$stage"

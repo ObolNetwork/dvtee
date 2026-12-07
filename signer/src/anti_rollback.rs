@@ -1,8 +1,12 @@
 //! Start floor and horizon (ROADMAP design choice 5): rollback protection for
 //! slashing watermarks that comes from trusted time, not from the disk.
 //!
-//! Trusted time is a quorum of Roughtime servers with pinned keys. A set of
-//! verified readings agrees when their midpoints are within a tolerance; if
+//! Trusted time is a quorum of time servers of two protocol families:
+//! Roughtime servers with pinned keys, and NTS servers (RFC 8915, see
+//! `nts`) authenticated by their WebPKI certificates. Both kinds of reading
+//! have the same shape, a midpoint and a radius, and go into one quorum; no
+//! family has to be in the agreeing set, so an outage of one family's
+//! servers is covered by the other. A set of verified readings agrees when their midpoints are within a tolerance; if
 //! fewer servers lie than the quorum size, an agreeing set holds at least one
 //! honest reading, so
 //!
@@ -53,6 +57,7 @@ use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom, generate};
 
 use crate::network::{Network, SLOTS_PER_EPOCH};
+use crate::nts;
 use crate::roughtime;
 use crate::signing::SlashingCheck;
 
@@ -122,15 +127,48 @@ pub fn default_servers() -> Vec<Server> {
         .collect()
 }
 
-/// Sends a request packet and returns the reply.
+/// Talks to the trusted-time servers: one Roughtime datagram each way, and
+/// one authenticated NTS reading.
 pub trait Transport: Send + Sync {
+    /// Sends a Roughtime request packet and returns the reply.
     fn exchange(&self, server: &Server, request: &[u8], timeout: Duration) -> io::Result<Vec<u8>>;
+
+    /// One verified NTS reading and the exchange's round trip.
+    fn nts(
+        &self,
+        server: &nts::Server,
+        timeout: Duration,
+    ) -> Result<(roughtime::Reading, Duration), String> {
+        let _ = timeout;
+        Err(format!(
+            "{}: this transport does not speak NTS",
+            server.host
+        ))
+    }
 }
 
-/// One UDP datagram each way.
-pub struct Udp;
+/// The network: Roughtime over UDP, and NTS (NTS-KE over TLS, then NTPv4
+/// over UDP) with the client's sessions and cookies.
+#[derive(Default)]
+pub struct Udp {
+    nts: nts::Client,
+}
+
+impl Udp {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 impl Transport for Udp {
+    fn nts(
+        &self,
+        server: &nts::Server,
+        timeout: Duration,
+    ) -> Result<(roughtime::Reading, Duration), String> {
+        self.nts.query(server, timeout)
+    }
+
     fn exchange(&self, server: &Server, request: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
         for addr in server.address.to_socket_addrs()? {
@@ -160,7 +198,11 @@ impl Transport for Udp {
 
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// Roughtime servers.
     pub servers: Vec<Server>,
+    /// NTS servers. Their readings join the Roughtime ones in one quorum.
+    pub nts: Vec<nts::Server>,
+    /// Servers, of either kind, that must agree.
     pub quorum: usize,
     /// Maximum spread of midpoints in an agreeing set, seconds.
     pub tolerance: u64,
@@ -233,6 +275,8 @@ pub type Observer = Arc<dyn Fn(&Measurement) + Send + Sync>;
 #[derive(Clone, Debug)]
 pub struct ServerOutcome {
     pub address: String,
+    /// "roughtime" or "nts".
+    pub kind: &'static str,
     pub result: Result<Duration, String>,
 }
 
@@ -250,9 +294,10 @@ pub fn measure(settings: &Settings, transport: &dyn Transport) -> Result<Bounds,
 
 /// As [`measure`], with each server's outcome.
 pub fn measure_detailed(settings: &Settings, transport: &dyn Transport) -> Measurement {
+    type Answer = Result<(roughtime::Reading, Duration), String>;
     let rng = SystemRandom::new();
-    let results: Vec<Result<(roughtime::Reading, Duration), String>> = std::thread::scope(|s| {
-        let handles: Vec<_> = settings
+    let (rough, nts): (Vec<Answer>, Vec<Answer>) = std::thread::scope(|s| {
+        let rough: Vec<_> = settings
             .servers
             .iter()
             .map(|server| {
@@ -271,35 +316,52 @@ pub fn measure_detailed(settings: &Settings, transport: &dyn Transport) -> Measu
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|_| Err("query panicked".into())))
-            .collect()
+        let nts: Vec<_> = settings
+            .nts
+            .iter()
+            .map(|server| s.spawn(move || transport.nts(server, settings.timeout)))
+            .collect();
+        let join = |h: std::thread::ScopedJoinHandle<'_, Answer>| {
+            h.join().unwrap_or_else(|_| Err("query panicked".into()))
+        };
+        (
+            rough.into_iter().map(join).collect(),
+            nts.into_iter().map(join).collect(),
+        )
     });
 
+    let named = settings
+        .servers
+        .iter()
+        .map(|s| (s.address.clone(), "roughtime"))
+        .zip(rough)
+        .chain(settings.nts.iter().map(|s| (s.address(), "nts")).zip(nts));
     let mut readings = Vec::new();
-    let mut servers = Vec::with_capacity(results.len());
-    for (server, r) in settings.servers.iter().zip(results) {
+    let mut servers = Vec::with_capacity(settings.servers.len() + settings.nts.len());
+    for ((address, kind), r) in named {
         let result = match r {
             Ok((r, rtt)) => {
                 readings.push(r);
                 Ok(rtt)
             }
             Err(e) => {
-                tracing::debug!(error = %e, "roughtime query failed");
+                tracing::debug!(kind, error = %e, "trusted-time query failed");
                 Err(e)
             }
         };
         servers.push(ServerOutcome {
-            address: server.address.clone(),
+            address,
+            kind,
             result,
         });
     }
     let bounds = agree(&readings, settings.quorum, settings.tolerance).ok_or_else(|| {
         format!(
-            "no {} of {} roughtime servers agree ({} verified responses)",
+            "no {} of {} time servers agree ({} Roughtime and {} NTS servers, {} verified responses)",
             settings.quorum,
+            settings.servers.len() + settings.nts.len(),
             settings.servers.len(),
+            settings.nts.len(),
             readings.len()
         )
     });
@@ -310,7 +372,7 @@ pub fn measure_detailed(settings: &Settings, transport: &dyn Transport) -> Measu
 pub enum Refusal {
     #[error("anti-rollback: no trusted time yet")]
     NotReady,
-    #[error("anti-rollback: trusted time is stale (roughtime quorum unreachable)")]
+    #[error("anti-rollback: trusted time is stale (no quorum of time servers)")]
     Stale,
     #[error("anti-rollback: {what} epoch {epoch} is not after the start floor {floor}")]
     Floor {
@@ -554,13 +616,31 @@ mod tests {
         1742213400 + epoch * 384
     }
 
-    /// Fake servers answering with a fixed time each, or not at all.
+    /// Fake servers answering with a fixed time each, or not at all:
+    /// Roughtime ones behind this transport, and in-process NTS servers.
     struct Fakes {
         servers: Vec<(Server, FakeServer)>,
         times: Mutex<HashMap<String, Option<u64>>>,
+        nts: Vec<crate::nts::testing::FakeServer>,
+        nts_client: crate::nts::Client,
     }
 
     impl Fakes {
+        /// `n` Roughtime and `m` NTS fakes, all at `t`.
+        fn with_nts(n: usize, m: usize, t: u64) -> Self {
+            let mut f = Self::new(n);
+            f.set_all(t);
+            f.nts = (0..m)
+                .map(|_| crate::nts::testing::FakeServer::start(t as f64))
+                .collect();
+            let mut roots = rustls::RootCertStore::empty();
+            for n in &f.nts {
+                roots.roots.extend(n.roots.roots.iter().cloned());
+            }
+            f.nts_client = crate::nts::Client::with_roots(roots);
+            f
+        }
+
         fn new(n: usize) -> Self {
             let servers = (0..n)
                 .map(|i| {
@@ -582,6 +662,8 @@ mod tests {
             Self {
                 servers,
                 times: Mutex::default(),
+                nts: vec![],
+                nts_client: crate::nts::Client::with_roots(rustls::RootCertStore::empty()),
             }
         }
 
@@ -601,6 +683,7 @@ mod tests {
         fn settings(&self, quorum: usize) -> Settings {
             Settings {
                 servers: self.servers.iter().map(|(s, _)| s.clone()).collect(),
+                nts: self.nts.iter().map(|n| n.server.clone()).collect(),
                 quorum,
                 tolerance: 10,
                 timeout: Duration::from_secs(1),
@@ -625,6 +708,72 @@ mod tests {
                 .unwrap();
             Ok(f.respond(request, t, 3, 1))
         }
+
+        fn nts(
+            &self,
+            server: &crate::nts::Server,
+            timeout: Duration,
+        ) -> Result<(roughtime::Reading, Duration), String> {
+            self.nts_client.query(server, timeout)
+        }
+    }
+
+    /// Roughtime and NTS readings form one quorum: either family can carry
+    /// it while the other is down, and liars of both kinds are outvoted.
+    #[test]
+    fn roughtime_and_nts_share_one_quorum() {
+        use crate::nts::testing::Mode;
+        let t = time_of_epoch(1000) + 100;
+        let fakes = Fakes::with_nts(5, 3, t);
+        let settings = fakes.settings(3);
+        assert_eq!(settings.nts.len(), 3);
+        let m = measure_detailed(&settings, &fakes);
+        assert_eq!(m.bounds.as_ref().unwrap().agreeing, 8);
+        assert_eq!(m.servers.iter().filter(|s| s.kind == "nts").count(), 3);
+        assert!(m.servers.iter().all(|s| s.result.is_ok()));
+
+        // Mixed: two Roughtime servers and one NTS server answer.
+        for i in 2..5 {
+            fakes.set(i, None);
+        }
+        fakes.nts[1].set_mode(Mode::Silent);
+        fakes.nts[2].set_mode(Mode::Silent);
+        let short = Settings {
+            timeout: Duration::from_millis(300),
+            ..settings.clone()
+        };
+        let b = measure(&short, &fakes).unwrap();
+        assert_eq!(b.agreeing, 3);
+        // NTS's radius (two seconds here) widens the bounds past Roughtime's three.
+        assert!(b.earliest <= t - 3 && b.latest >= t + 3);
+
+        // Every Roughtime server is down: the NTS servers alone hold.
+        for i in 0..5 {
+            fakes.set(i, None);
+        }
+        fakes.nts[1].set_mode(Mode::Honest);
+        fakes.nts[2].set_mode(Mode::Honest);
+        let b = measure(&short, &fakes).unwrap();
+        assert_eq!(b.agreeing, 3);
+        assert!(b.earliest <= t && b.latest >= t);
+
+        // Liars of both kinds, fewer than the quorum, are outvoted.
+        fakes.set_all(t);
+        fakes.set(0, Some(t - 100_000));
+        fakes.nts[0].set_time((t + 100_000) as f64);
+        let b = measure(&settings, &fakes).unwrap();
+        assert_eq!(b.agreeing, 6);
+        assert!(b.earliest >= t - 3 && b.latest <= t + 3);
+
+        // A forged NTS answer is no reading at all.
+        fakes.nts[1].set_mode(Mode::ForgeAuthenticator);
+        let m = measure_detailed(&settings, &fakes);
+        assert!(
+            m.servers
+                .iter()
+                .any(|s| s.kind == "nts" && s.result.is_err())
+        );
+        assert_eq!(m.bounds.unwrap().agreeing, 5);
     }
 
     /// A clock with a manual monotonic time and the signer's max_age,
@@ -1046,6 +1195,7 @@ mod tests {
     fn live_roughtime() {
         let settings = Settings {
             servers: default_servers(),
+            nts: vec![],
             quorum: 5,
             tolerance: 10,
             timeout: Duration::from_secs(3),
@@ -1053,16 +1203,37 @@ mod tests {
         for server in &settings.servers {
             let nonce = fresh_nonce(&SystemRandom::new()).unwrap();
             let req = roughtime::request(&nonce, &server.public_key);
-            let resp = Udp.exchange(server, &req, settings.timeout).unwrap();
+            let resp = Udp::new().exchange(server, &req, settings.timeout).unwrap();
             let r = roughtime::verify(&req, &nonce, &resp, &server.public_key).unwrap();
             eprintln!("{}: {r:?}", server.address);
         }
-        let b = measure(&settings, &Udp).unwrap();
+        let b = measure(&settings, &Udp::new()).unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
         eprintln!("all five agree: {b:?}, local clock {now}");
         assert!(b.earliest <= now + 60 && b.latest + 60 >= now);
+    }
+
+    /// The default Roughtime and NTS servers together, as the signer uses
+    /// them: `cargo test --lib live_trusted_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs UDP and TCP 4460 access to the internet"]
+    fn live_trusted_time() {
+        let settings = Settings {
+            servers: default_servers(),
+            nts: crate::nts::default_servers(),
+            quorum: 3,
+            tolerance: 10,
+            timeout: Duration::from_secs(3),
+        };
+        let m = measure_detailed(&settings, &Udp::new());
+        for s in &m.servers {
+            eprintln!("{:9} {}: {:?}", s.kind, s.address, s.result);
+        }
+        let b = m.bounds.unwrap();
+        eprintln!("bounds {b:?}");
+        assert!(b.agreeing >= 8, "fewer than 8 of 10 servers agreed");
     }
 }

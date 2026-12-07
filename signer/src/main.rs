@@ -14,7 +14,7 @@ use dvtee::pins::Pins;
 use dvtee::platform::{PlatformArgs, SnpKeyParams};
 use dvtee::signing::Policy;
 use dvtee::slashing::SlashingDb;
-use dvtee::{keystore, snp, tee, tls};
+use dvtee::{keystore, nts, snp, tee, tls};
 
 /// Web3Signer-compatible BLS remote signer designed to run inside a
 /// confidential VM (AMD SEV-SNP today; Intel TDX / Arm CCA via configfs-tsm).
@@ -252,8 +252,19 @@ struct ServeArgs {
         value_delimiter = ','
     )]
     roughtime_servers: Vec<anti_rollback::Server>,
-    /// How many servers must agree.
-    #[arg(long, env = "DVTEE_ROUGHTIME_QUORUM", default_value_t = 3)]
+    /// NTS servers (RFC 8915) as host or host:port (default port 4460),
+    /// comma-separated. Their readings join the Roughtime ones in one
+    /// quorum. Defaults to five independent public servers; `none` turns
+    /// NTS off.
+    #[arg(long = "nts-server", env = "DVTEE_NTS_SERVERS", value_delimiter = ',')]
+    nts_servers: Vec<String>,
+    /// How many time servers, Roughtime and NTS together, must agree.
+    #[arg(
+        long,
+        alias = "time-quorum",
+        env = "DVTEE_ROUGHTIME_QUORUM",
+        default_value_t = 3
+    )]
     roughtime_quorum: usize,
     /// Maximum spread of the agreeing servers' times, seconds.
     #[arg(long, env = "DVTEE_ROUGHTIME_TOLERANCE", default_value_t = 10)]
@@ -634,11 +645,23 @@ fn anti_rollback_clock(
         args.roughtime_servers.clone()
     };
     anti_rollback::check_distinct(&servers).map_err(anyhow::Error::msg)?;
+    let nts_servers = match args.nts_servers.as_slice() {
+        [] => nts::default_servers(),
+        [none] if none == "none" => vec![],
+        list => list
+            .iter()
+            .map(|s| s.parse::<nts::Server>())
+            .collect::<Result<_, _>>()
+            .map_err(anyhow::Error::msg)?,
+    };
+    nts::check_distinct(&nts_servers).map_err(anyhow::Error::msg)?;
+    let total = servers.len() + nts_servers.len();
     let quorum = args.roughtime_quorum;
-    if quorum == 0 || quorum > servers.len() {
+    if quorum == 0 || quorum > total {
         bail!(
-            "--roughtime-quorum must be between 1 and the number of servers ({})",
-            servers.len()
+            "--roughtime-quorum must be between 1 and the number of time servers ({total}: {} Roughtime, {} NTS)",
+            servers.len(),
+            nts_servers.len()
         );
     }
     if quorum < 2 && network.is_public() {
@@ -659,12 +682,14 @@ fn anti_rollback_clock(
     );
     let settings = anti_rollback::Settings {
         servers,
+        nts: nts_servers,
         quorum,
         tolerance: args.roughtime_tolerance,
         timeout: Duration::from_secs(3),
     };
     tracing::info!(
-        servers = settings.servers.len(),
+        roughtime_servers = settings.servers.len(),
+        nts_servers = settings.nts.len(),
         quorum,
         k = args.anti_rollback_epochs,
         "anti-rollback on: blocks and attestations wait for trusted time"
@@ -674,7 +699,7 @@ fn anti_rollback_clock(
     anti_rollback::spawn(
         clock.clone(),
         settings,
-        Arc::new(anti_rollback::Udp),
+        Arc::new(anti_rollback::Udp::new()),
         refresh,
         Some(Arc::new(move |measurement: &anti_rollback::Measurement| {
             m.roughtime(measurement)
