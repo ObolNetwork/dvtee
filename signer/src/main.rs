@@ -437,6 +437,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     metrics.set_keys(state.keys.len());
     let app = api::router(state.clone()).layer(tower_http::trace::TraceLayer::new_for_http());
 
+    tracing::info!(boot_id = %hex::encode(dvtee::tee::boot_id()), "boot id for this start");
     tracing::info!(
         listen = %args.listen,
         network = %network.name,
@@ -758,7 +759,21 @@ fn verify_evidence(args: &VerifyArgs) -> anyhow::Result<()> {
         ),
         None => None,
     };
-    let expected_rd = tee::report_data(&nonce, &cert, &pubkeys, lock_hash.as_ref());
+    let boot_id: Option<[u8; 16]> = match ev["boot_id"].as_str() {
+        Some(h) => Some(
+            unhex(h)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("boot_id must be 16 bytes"))?,
+        ),
+        None => None,
+    };
+    let expected_rd = tee::report_data(
+        &nonce,
+        &cert,
+        &pubkeys,
+        lock_hash.as_ref(),
+        boot_id.as_ref(),
+    );
 
     println!("provider:            {provider}");
     println!(
@@ -769,6 +784,11 @@ fn verify_evidence(args: &VerifyArgs) -> anyhow::Result<()> {
     match &lock_hash {
         Some(h) => println!("cluster lock hash:   0x{}", hex::encode(h)),
         None => println!("cluster lock hash:   none (signer not pinned to a lock)"),
+    }
+    if let Some(id) = &boot_id {
+        // Bound into REPORT_DATA. It changes on every start; two live guests
+        // with this TLS certificate and different boot ids are clones.
+        println!("boot id:             0x{}", hex::encode(id));
     }
     // The hash is bound into REPORT_DATA above; this checks it is the lock
     // the verifier expects.

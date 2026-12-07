@@ -19,6 +19,8 @@ pub struct View<'a> {
     pub lock_hash: Option<[u8; 32]>,
     pub operator_index: Option<usize>,
     pub cert_sha256: [u8; 32],
+    /// Changes on every start (see `tee::boot_id`).
+    pub boot_id: [u8; 16],
     /// `None` when anti-rollback is off.
     pub clock: Option<ClockView>,
     /// The request's Host header, for the verify command.
@@ -230,6 +232,14 @@ pub fn render(v: &View) -> String {
         format!("sha256 <code>{}</code>", hex::encode(v.cert_sha256)),
         "",
     ));
+    rows.push((
+        "Boot id",
+        format!(
+            "<code>{}</code> <small>(new on every start; two at once for one certificate means a cloned guest)</small>",
+            hex::encode(v.boot_id)
+        ),
+        "",
+    ));
     let (time, signing, class) = match &v.clock {
         None => ("off".to_string(), "no start floor".to_string(), ""),
         Some(c) => match (c.floor, c.trusted_epoch) {
@@ -333,6 +343,7 @@ mod tests {
             lock_hash: Some([0x6a; 32]),
             operator_index: Some(2),
             cert_sha256: [0x11; 32],
+            boot_id: [0x22; 16],
             clock: Some(ClockView {
                 floor: Some(100),
                 trusted_epoch: Some(99),

@@ -143,6 +143,17 @@ impl Metrics {
             esc(&network),
             esc(&platform)
         );
+        head(
+            &mut o,
+            "dvtee_boot_info",
+            "gauge",
+            "This start's random boot id. Two series with different boot ids for one signer at once mean a cloned guest.",
+        );
+        let _ = writeln!(
+            o,
+            "dvtee_boot_info{{boot_id=\"{}\"}} 1",
+            hex::encode(crate::tee::boot_id())
+        );
         head(&mut o, "dvtee_keys", "gauge", "Keys loaded.");
         let _ = writeln!(o, "dvtee_keys {}", self.keys.load(Ordering::Relaxed));
 
