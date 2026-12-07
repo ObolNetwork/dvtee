@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -143,7 +143,7 @@ impl Platform {
 }
 
 fn expand(root: &[u8; 32], purpose: &str) -> Zeroizing<[u8; 32]> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(root).expect("any key length");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(root).expect("any key length");
     mac.update(SEALING_DOMAIN);
     mac.update(&[0]);
     mac.update(purpose.as_bytes());
@@ -336,6 +336,24 @@ pub mod dev {
 mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
+
+    /// The sealing key expansion is HMAC-SHA256(root, domain || 0 || purpose);
+    /// checked against ring's HMAC so a crate upgrade can't change it unseen.
+    #[test]
+    fn expand_matches_ring_hmac() {
+        for (root, purpose) in [([7u8; 32], "data-disk"), ([0u8; 32], ""), ([0xff; 32], "x")] {
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &root);
+            let mut msg = SEALING_DOMAIN.to_vec();
+            msg.push(0);
+            msg.extend_from_slice(purpose.as_bytes());
+            let want = ring::hmac::sign(&key, &msg);
+            assert_eq!(
+                expand(&root, purpose).as_slice(),
+                want.as_ref(),
+                "{purpose:?}"
+            );
+        }
+    }
 
     // Values from include/uapi/linux/sev-guest.h, compiled with the
     // kernel headers: SNP_GET_DERIVED_KEY = 0xc0205301, request ioctl 32
