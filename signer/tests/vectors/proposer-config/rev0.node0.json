@@ -1,0 +1,12 @@
+{
+  "version": "v1.0.0",
+  "lock_hash": "0x3acc0de8fb3cc55b1994a4a3f65907c5421c4ea81618a802a0da47f306be9d34",
+  "revision": 0,
+  "revision_hash": "0x63ede0a1a53e2711b717e479d54089319b68910c53f6ac228e6aef35b816d753",
+  "proposer_config": {},
+  "default_config": {
+    "fee_recipient": "0x000000000000000000000000000000000000dead",
+    "gas_limit": "200000000"
+  },
+  "signatures": []
+}

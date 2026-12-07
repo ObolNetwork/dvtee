@@ -11,7 +11,7 @@
 DVTEE_DATA=${DVTEE_DATA:-/var/lib/dvtee}
 
 # Every path the provisioning archive may contain.
-DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|nts-servers|metrics))$'
+DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|nts-servers|metrics|proposer-config\.json|proposer-config-fee-recipients))$'
 
 dvtee_fail() {
 	echo "dvtee: $*" >&2
@@ -108,6 +108,11 @@ dvtee_check_config() {
 	if [[ -e $c/cluster-lock.json ]]; then
 		dvtee_check_text "$c/cluster-lock.json" 67108864 || return 1
 	fi
+	# charon's proposer-config.json: pinned only if a threshold of the lock's
+	# operators signed it (the signer verifies it against the lock).
+	if [[ -e $c/proposer-config.json ]]; then
+		dvtee_check_text "$c/proposer-config.json" 16777216 || return 1
+	fi
 	if [[ -e $c/tokens.txt ]]; then
 		dvtee_check_text "$c/tokens.txt" 16384 || return 1
 	fi
@@ -123,6 +128,11 @@ dvtee_check_config() {
 	if [[ -e $c/roughtime-quorum ]]; then
 		# The signer checks it against the server count (and >= 2 on public networks).
 		dvtee_check_line "$c/roughtime-quorum" '^[1-9][0-9]?$' 4 || return 1
+	fi
+	if [[ -e $c/proposer-config-fee-recipients ]]; then
+		dvtee_check_line "$c/proposer-config-fee-recipients" '^on$' 4 || return 1
+		[[ -e $c/proposer-config.json || -e $c/cluster-lock.json ]] \
+			|| { dvtee_fail "proposer-config-fee-recipients needs a cluster lock"; return 1; }
 	fi
 	if [[ -e $c/metrics ]]; then
 		dvtee_check_line "$c/metrics" '^on$' 4 || return 1
@@ -175,6 +185,12 @@ dvtee_build_args() {
 	fi
 	if [[ -e $c/cluster-lock.json ]]; then
 		DVTEE_ARGS+=(--cluster-lock "$c/cluster-lock.json")
+	fi
+	if [[ -e $c/proposer-config.json ]]; then
+		DVTEE_ARGS+=(--proposer-config "$c/proposer-config.json")
+	fi
+	if [[ -e $c/proposer-config-fee-recipients ]]; then
+		DVTEE_ARGS+=(--proposer-config-fee-recipients)
 	fi
 	if [[ -e $c/tokens.txt ]]; then
 		DVTEE_ARGS+=(--auth-token-file "$c/tokens.txt")

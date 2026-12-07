@@ -1,0 +1,29 @@
+{
+  "version": "v1.0.0",
+  "lock_hash": "0x3acc0de8fb3cc55b1994a4a3f65907c5421c4ea81618a802a0da47f306be9d34",
+  "revision": 1,
+  "revision_hash": "0xd8b1fe3c68d23644c5f94cba6d6075ff78c1fed4c18cdd529f18c4f3305dc47a",
+  "proposer_config": {},
+  "default_config": {
+    "fee_recipient": "0x000000000000000000000000000000000000dead",
+    "gas_limit": "200000000"
+  },
+  "signatures": [
+    {
+      "operator": 0,
+      "signature": "0xd15e3f5dee88277f99985b856035c039fe9f2e0999f87d7e3d7f54a8b78e7978232902cc4884a8dcd47dda0961e121c44f22dc600685e3bb0e27088d2a2ee35800"
+    },
+    {
+      "operator": 1,
+      "signature": "0x94492eb88d627a6e0d439fc0901e6a7559233166ff41fe0c9c15890afdd879fc245501599de4541528c81c742f917028ac3dd54dfa3cb6ee1448eda10010a41001"
+    },
+    {
+      "operator": 2,
+      "signature": "0x95121385a3cd5e78944a22baeb89a71f75b997c59310d730deefa441918006c33fc7715df6e6855d8e24746b384355565e3f9ad4ec6dd0cb4de9ea936791fa2301"
+    },
+    {
+      "operator": 3,
+      "signature": "0x02427dfc4688677c8d7617b21a8312e9c2cc3bd9e259eccf039ae002e6e13e8e320fd6133794580c5bcebe33a41497a8aa53ca15276ac4a34fb67c868dbf5a5601"
+    }
+  ]
+}

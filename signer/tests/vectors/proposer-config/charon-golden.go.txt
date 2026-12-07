@@ -1,0 +1,94 @@
+// Golden proposer config fixtures for dvtee, made with charon v2.0.0-rc5's own
+// proposerconfig package: signed revisions for the cluster in $1, written in
+// node 0's on-disk form (keyed by pubshares) and in the exchanged form (keyed
+// by DV pubkeys).
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/obolnetwork/charon/app/k1util"
+	"github.com/obolnetwork/charon/cluster"
+	"github.com/obolnetwork/charon/cluster/proposerconfig"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	dir := os.Args[1]
+	out := os.Args[2]
+	b, err := os.ReadFile(filepath.Join(dir, "node0", "cluster-lock.json"))
+	must(err)
+	var lock cluster.Lock
+	must(json.Unmarshal(b, &lock))
+
+	var keys []interface{ Serialize() []byte }
+	_ = keys
+	sign := func(doc *proposerconfig.Document, ops ...int) {
+		for _, op := range ops {
+			k, err := k1util.Load(filepath.Join(dir, fmt.Sprintf("node%d", op), "charon-enr-private-key"))
+			must(err)
+			sig, err := proposerconfig.Sign(*doc, k)
+			must(err)
+			doc.Signatures = append(doc.Signatures, proposerconfig.Signature{Operator: op, Signature: sig})
+		}
+	}
+	write := func(name string, doc proposerconfig.Document) {
+		must(proposerconfig.Verify(doc, lock))
+		must(proposerconfig.Write(filepath.Join(out, name+".node0.json"), doc, lock, cluster.NodeIdx{PeerIdx: 0, ShareIdx: 1}))
+		j, err := proposerconfig.Marshal(doc)
+		must(err)
+		must(os.WriteFile(filepath.Join(out, name+".pubkeys.json"), j, 0o644))
+		h, err := doc.Hash()
+		must(err)
+		fmt.Printf("%s revision %d hash 0x%s\n", name, doc.Revision, hex.EncodeToString(h[:]))
+	}
+
+	fees := make([]string, len(lock.Validators))
+	for i := range fees {
+		fees[i] = "0x000000000000000000000000000000000000dead"
+	}
+
+	// Revision 0: unsigned, as charon run writes it when the file is absent.
+	cfg0, err := proposerconfig.NewConfig(lock, fees, 200_000_000, nil)
+	must(err)
+	write("rev0", proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 0, Config: cfg0})
+
+	// Revision 1: default fee recipient and gas limit only, signed by operators 0, 1, 2.
+	cfg, err := proposerconfig.NewConfig(lock, fees, 60_000_000, nil)
+	must(err)
+	r1 := proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 1, Config: cfg}
+	sign(&r1, 0, 1, 2)
+	write("rev1", r1)
+
+	// Revision 2: validator 1 pays elsewhere, builders listed, signed by operators 3, 1, 0.
+	fees[1] = "0x1111111111111111111111111111111111111111"
+	builder := &proposerconfig.Builder{
+		MinBid: "1000", BuilderBoostFactor: "90", MaxExecutionPayment: "5000000",
+		Builders: []proposerconfig.BuilderEntry{{URL: "https://builder-a.example.org"}, {URL: "https://builder-b.example.org/v1"}},
+	}
+	cfg2, err := proposerconfig.NewConfig(lock, fees, 200_000_000, builder)
+	must(err)
+	r2 := proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 2, Config: cfg2}
+	sign(&r2, 3, 1, 0)
+	write("rev2", r2)
+
+	// Revision 3 signed by only two operators: below the threshold, so invalid. Written raw.
+	r3 := proposerconfig.Document{Version: proposerconfig.Version, LockHash: lock.LockHash, Revision: 3, Config: cfg}
+	sign(&r3, 0, 1)
+	if proposerconfig.Verify(r3, lock) == nil {
+		panic("two signatures should not verify")
+	}
+	j, err := proposerconfig.Marshal(r3)
+	must(err)
+	must(os.WriteFile(filepath.Join(out, "rev3-two-sigs.pubkeys.json"), j, 0o644))
+	fmt.Println("rev3-two-sigs written (invalid)")
+}

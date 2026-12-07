@@ -54,6 +54,7 @@ struct Roughtime {
 pub struct Metrics {
     info: Mutex<Option<(String, String)>>,
     keys: AtomicU64,
+    proposer_config_revision: AtomicU64,
     requests: Mutex<BTreeMap<(&'static str, &'static str), u64>>,
     latency: Mutex<BTreeMap<&'static str, Histogram>>,
     roughtime: Mutex<Roughtime>,
@@ -72,6 +73,12 @@ impl Metrics {
 
     pub fn set_keys(&self, n: usize) {
         self.keys.store(n as u64, Ordering::Relaxed);
+    }
+
+    /// The pinned operator-signed proposer config's revision (0: none).
+    pub fn set_proposer_config_revision(&self, revision: u64) {
+        self.proposer_config_revision
+            .store(revision, Ordering::Relaxed);
     }
 
     /// The clock whose floor, horizon and reading age are exported.
@@ -158,6 +165,17 @@ impl Metrics {
         );
         head(&mut o, "dvtee_keys", "gauge", "Keys loaded.");
         let _ = writeln!(o, "dvtee_keys {}", self.keys.load(Ordering::Relaxed));
+        head(
+            &mut o,
+            "dvtee_proposer_config_revision",
+            "gauge",
+            "Revision of the pinned operator-signed proposer config, 0 for none.",
+        );
+        let _ = writeln!(
+            o,
+            "dvtee_proposer_config_revision {}",
+            self.proposer_config_revision.load(Ordering::Relaxed)
+        );
 
         head(
             &mut o,
@@ -398,6 +416,7 @@ mod tests {
             "dvtee_build_info{version=\"",
             "network=\"hoodi\",platform=\"sev-snp\"} 1",
             "dvtee_keys 3",
+            "dvtee_proposer_config_revision 0",
             "dvtee_sign_requests_total{type=\"attestation\",result=\"refused_floor\"} 1",
             "dvtee_sign_requests_total{type=\"attestation\",result=\"signed\"} 2",
             "dvtee_sign_requests_total{type=\"unknown\",result=\"bad_request\"} 1",

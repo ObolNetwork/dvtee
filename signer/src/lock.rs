@@ -668,6 +668,8 @@ pub struct ClusterLock {
     pub version: String,
     pub threshold: u64,
     pub validators: Vec<LockValidator>,
+    /// Each operator's ENR, in operator index order (covered by the lock hash).
+    pub operator_enrs: Vec<String>,
     signature_aggregate: Vec<u8>,
 }
 
@@ -737,6 +739,7 @@ impl ClusterLock {
             version: d.version.clone(),
             threshold: d.threshold,
             validators,
+            operator_enrs: d.operators.iter().map(|o| o.enr.clone()).collect(),
             signature_aggregate: hex_bytes(&l.signature_aggregate, "signature_aggregate")?,
         })
     }

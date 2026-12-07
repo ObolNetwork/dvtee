@@ -1,0 +1,42 @@
+{
+  "version": "v1.0.0",
+  "lock_hash": "0x3acc0de8fb3cc55b1994a4a3f65907c5421c4ea81618a802a0da47f306be9d34",
+  "revision": 2,
+  "revision_hash": "0xa5674bfbea5faeaac5bb7e91a39b3e2d432d60ce1dc75e383d64c3c1c6fa8daf",
+  "proposer_config": {
+    "0xadfc305e82a0b903fa5f7158872cc15dbe876d4f5ce5f8dd96dedf26dc228171f97c36ee497ea9c0060d9bfeeb38ced2": {
+      "fee_recipient": "0x1111111111111111111111111111111111111111"
+    }
+  },
+  "default_config": {
+    "fee_recipient": "0x000000000000000000000000000000000000dead",
+    "gas_limit": "200000000",
+    "builder": {
+      "min_bid": "1000",
+      "builder_boost_factor": "90",
+      "max_execution_payment": "5000000",
+      "builders": [
+        {
+          "url": "https://builder-a.example.org"
+        },
+        {
+          "url": "https://builder-b.example.org/v1"
+        }
+      ]
+    }
+  },
+  "signatures": [
+    {
+      "operator": 0,
+      "signature": "0xf129fd47e270bc0530f4fff9184fed1bb6fad9244a2282acc7ff3eb4fdcd185f4df1311a5a12a5c1ea2026571695e28a514281a17747ffce946ce2485ddf569401"
+    },
+    {
+      "operator": 1,
+      "signature": "0x5c0fb0540744fab05b4227b5504486cdec28874338cc327eb4e4a92e8af7c79c25f6ea517c3630fe872c4d7824998d1768956e321ece59c5426336be9cdd01a100"
+    },
+    {
+      "operator": 3,
+      "signature": "0x0044f980b7d7018d65cd2fa268f32469b2d1ef746e3f568f3108618cc3decea55476ce207c8f44195a53b9c665e6369e24ca950e6e3c4e0499c5ab299bf4c7a900"
+    }
+  ]
+}

@@ -853,3 +853,102 @@ async fn http_anti_rollback() {
     assert_eq!((s, b.as_str()), (StatusCode::OK, att.signature.as_str()));
     assert!(watermark.exists());
 }
+
+/// `POST /dvtee/v1/proposer-config` takes only operator-signed, newer
+/// revisions, and only from a credential with the `config` role.
+#[tokio::test]
+async fn proposer_config_endpoint() {
+    let v = dir().join("proposer-config");
+    let tmp = tempfile::tempdir().unwrap();
+    let lock_json = std::fs::read(v.join("cluster-lock.json")).unwrap();
+    let lock: serde_json::Value = serde_json::from_slice(&lock_json).unwrap();
+    let keys: Vec<[u8; 48]> = (0..3)
+        .map(|i| {
+            let s = lock["distributed_validators"][i]["public_shares"][0]
+                .as_str()
+                .unwrap();
+            hex::decode(&s[2..]).unwrap().try_into().unwrap()
+        })
+        .collect();
+    let lock_path = tmp.path().join("lock.json");
+    std::fs::write(&lock_path, &lock_json).unwrap();
+    let pins = dvtee::pins::Pins::load_or_pin(tmp.path(), Some(&lock_path), &keys)
+        .unwrap()
+        .unwrap();
+    let ops = "o".repeat(40);
+    let vc = "v".repeat(40);
+    let tokens_path = tmp.path().join("tokens.txt");
+    std::fs::write(&tokens_path, format!("ops {ops} config\nvc {vc} duties\n")).unwrap();
+
+    let net = hoodi_gloas();
+    let state = AppState {
+        keys: keystore::load_dir(&dir().join("keystores")).unwrap(),
+        db: Arc::new(
+            SlashingDb::open(&tmp.path().join("slashing"), net.genesis_validators_root).unwrap(),
+        ),
+        network: net,
+        policy: allow_all(),
+        tls_cert: None,
+        platform: dvtee::platform::Platform::Tee,
+        pins: Some(pins),
+        roles: None,
+        tokens: Some(dvtee::auth::Tokens::load(&tokens_path).unwrap()),
+        clock: None,
+        metrics: Default::default(),
+    };
+    let metrics = state.metrics.clone();
+    let app = router(Arc::new(state));
+    let send = |token: Option<&str>, file: Option<&str>| {
+        let app = app.clone();
+        let mut req = match file {
+            Some(f) => Request::post("/dvtee/v1/proposer-config")
+                .header("content-type", "application/json")
+                .body(Body::from(std::fs::read(v.join(f)).unwrap())),
+            None => Request::get("/dvtee/v1/proposer-config").body(Body::empty()),
+        }
+        .unwrap();
+        if let Some(t) = token {
+            req.headers_mut()
+                .insert("authorization", format!("Bearer {t}").parse().unwrap());
+        }
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let b = resp.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8(b.to_vec()).unwrap())
+        }
+    };
+
+    assert_eq!(
+        send(None, Some("rev2.node0.json")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(Some(&vc), Some("rev2.node0.json")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(Some(&ops), Some("rev0.node0.json")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(Some(&ops), Some("rev3-two-sigs.pubkeys.json")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, body) = send(Some(&ops), Some("rev2.node0.json")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"revision\":2"), "{body}");
+    assert!(
+        metrics
+            .render()
+            .contains("dvtee_proposer_config_revision 2")
+    );
+    let (status, body) = send(Some(&ops), Some("rev1.node0.json")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = send(Some(&ops), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("\"revision\":2") && body.contains("builder-a.example.org"),
+        "{body}"
+    );
+}

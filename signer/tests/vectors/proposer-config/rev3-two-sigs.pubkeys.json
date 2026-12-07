@@ -1,0 +1,21 @@
+{
+  "version": "v1.0.0",
+  "lock_hash": "0x3acc0de8fb3cc55b1994a4a3f65907c5421c4ea81618a802a0da47f306be9d34",
+  "revision": 3,
+  "revision_hash": "0x8dbd89de7f3135df466b54245b032a5e41728ce9d9a93b8365df3095be4b54b2",
+  "proposer_config": {},
+  "default_config": {
+    "fee_recipient": "0x000000000000000000000000000000000000dead",
+    "gas_limit": "60000000"
+  },
+  "signatures": [
+    {
+      "operator": 0,
+      "signature": "0x0c65cf9b1994a8c288a4e21df020fa580ad3aa7b7dc21cb0b37d2b7c3b11186600db3631c671b4d1e322ff3bc3fe7215b038311f19ff58e6658744d9d0ab37c300"
+    },
+    {
+      "operator": 1,
+      "signature": "0xc05b2c3a3bb728ac93670485f028a76660460d0987deb21b7464864a3caf11b751907cdd4de5884d2ed3117cb840fbf549d1c240c6743645ba0a4483e2b5dac100"
+    }
+  ]
+}

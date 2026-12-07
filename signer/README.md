@@ -51,10 +51,30 @@ cargo build --release
     key or this signer's own share (what a DV's validator client sends);
   * Gloas `PROPOSER_PREFERENCES` and self-built `EXECUTION_PAYLOAD_ENVELOPE`s must carry the lock's
     fee recipient;
-  * gas limits are not pinned, and pre-Gloas blocks are signed as headers, so their fee recipient
-    can't be checked;
-  * charon's runtime fee recipient changes (proposer configuration) don't apply to a pinned signer:
-    their requests are refused.
+  * pre-Gloas blocks are signed as headers, so their fee recipient can't be checked;
+  * without a pinned proposer config (next item), gas limits and builders are not checked.
+* **Proposer config.** charon v2 keeps the cluster's proposer settings in
+  `.charon/vc-config/proposer-config.json`: a default fee recipient, gas limit and direct builders,
+  and per-validator fee recipients. `--proposer-config` (or `config/proposer-config.json` on the
+  guest's provisioning disk, or `POST /dvtee/v1/proposer-config` with a credential holding the
+  `config` role) pins one, but only if it verifies against the pinned lock exactly as charon verifies
+  it: the same lock hash, an unmodified revision hash, and recoverable secp256k1 signatures of that
+  hash from at least the lock's threshold of distinct operators, by the keys in their ENRs. Revision 0
+  is unsigned (each charon derives it from the lock and its own flags), so it is never pinned. Once
+  pinned, and stored in `<data-dir>/proposer-config.json`:
+  * with `--proposer-config-fee-recipients` (`config/proposer-config-fee-recipients` containing `on`
+    on the guest, `make-provision-disk.sh -F`) only, its fee recipients replace the lock's in the
+    checks above, so a threshold of operators can change them with `charon alpha proposer edit`.
+    Off by default: fee recipients then stay the lock's, which only every operator can change, and a
+    pinned config naming others is logged as ignored;
+  * `VALIDATOR_REGISTRATION` `gas_limit` and Gloas `PROPOSER_PREFERENCES` `target_gas_limit` must be
+    its gas limit;
+  * `BUILDER_REQUEST_AUTH` must name one of its builders' URLs; with none listed, it is refused;
+  * only a higher signed revision replaces it. An older one, or another document with the same
+    revision number, is refused, and a stale file at start is logged and ignored.
+
+  `GET /dvtee/v1/proposer-config` shows the pinned revision, and `dvtee_proposer_config_revision`
+  exports it (0 for none).
 
   The lock hash is bound into attestation evidence (see below). Lock versions v1.7.0 to v1.11.0 are
   supported.
