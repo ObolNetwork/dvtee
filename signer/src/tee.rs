@@ -27,15 +27,29 @@ use sha2::{Digest, Sha256, Sha512};
 const TSM_REPORT_DIR: &str = "/sys/kernel/config/tsm/report";
 const BINDING_DOMAIN: &[u8] = b"obol-dvtee/attestation/v1";
 
+/// A random id drawn once per signer start. Two guests started from copies
+/// of one sealed data disk share the TLS certificate, keys and lock, but not
+/// this id, so two live boot ids for one certificate reveal a clone.
+pub fn boot_id() -> &'static [u8; 16] {
+    static ID: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        ring::rand::generate::<[u8; 16]>(&ring::rand::SystemRandom::new())
+            .expect("system randomness")
+            .expose()
+    })
+}
+
 /// REPORT_DATA: SHA-512 over the domain, the verifier's nonce, the TLS
-/// certificate's hash, the hash of the sorted BLS key set and, when the
-/// signer is pinned to a cluster lock, a tag and the lock hash (without one,
-/// the bytes are the same as before locks were pinned).
+/// certificate's hash, the hash of the sorted BLS key set and, each only when
+/// present, a tag and the cluster lock hash, then a tag and the boot id.
+/// Without them the bytes are the same as before they existed, so older
+/// evidence still verifies.
 pub fn report_data(
     nonce: &[u8; 32],
     tls_cert_der: &[u8],
     pubkeys: &[[u8; 48]],
     cluster_lock_hash: Option<&[u8; 32]>,
+    boot_id: Option<&[u8; 16]>,
 ) -> [u8; 64] {
     let mut sorted = pubkeys.to_vec();
     sorted.sort();
@@ -52,6 +66,10 @@ pub fn report_data(
     if let Some(lock_hash) = cluster_lock_hash {
         h.update(b"cluster-lock");
         h.update(lock_hash);
+    }
+    if let Some(id) = boot_id {
+        h.update(b"boot-id");
+        h.update(id);
     }
     h.finalize().into()
 }
@@ -167,4 +185,45 @@ pub fn snp_debug_allowed(report: &[u8]) -> Option<bool> {
 pub fn tdx_debug(report: &[u8]) -> Option<bool> {
     let attrs = u64::from_le_bytes(report.get(48 + 120..48 + 128)?.try_into().ok()?);
     Some(attrs & 1 != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a lock or boot id, the binding is the original v1 layout, so
+    /// evidence from older signers still verifies.
+    #[test]
+    fn report_data_layout_is_backward_compatible() {
+        let nonce = [7u8; 32];
+        let cert = b"cert";
+        let keys = [[2u8; 48], [1u8; 48]];
+        let mut pk = Sha256::new();
+        pk.update([1u8; 48]);
+        pk.update([2u8; 48]);
+        let mut h = Sha512::new();
+        h.update(BINDING_DOMAIN);
+        h.update(nonce);
+        h.update(Sha256::digest(cert));
+        h.update(pk.finalize());
+        let v1: [u8; 64] = h.finalize().into();
+        assert_eq!(report_data(&nonce, cert, &keys, None, None), v1);
+
+        let lock = [9u8; 32];
+        let with_lock = report_data(&nonce, cert, &keys, Some(&lock), None);
+        assert_ne!(with_lock, v1);
+        let with_boot = report_data(&nonce, cert, &keys, Some(&lock), Some(&[1u8; 16]));
+        assert_ne!(with_boot, with_lock);
+        // Different boot ids give different bindings.
+        assert_ne!(
+            with_boot,
+            report_data(&nonce, cert, &keys, Some(&lock), Some(&[2u8; 16]))
+        );
+    }
+
+    #[test]
+    fn boot_id_is_stable_within_a_start() {
+        assert_eq!(boot_id(), boot_id());
+        assert_ne!(boot_id(), &[0u8; 16]);
+    }
 }

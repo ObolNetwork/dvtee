@@ -300,7 +300,14 @@ async fn attestation(
 
     let pubkeys: Vec<[u8; 48]> = st.keys.keys().copied().collect();
     let lock_hash = st.pins.as_ref().map(|p| p.lock_hash);
-    let report_data = tee::report_data(&nonce, &cert_der, &pubkeys, lock_hash.as_ref());
+    let boot_id = tee::boot_id();
+    let report_data = tee::report_data(
+        &nonce,
+        &cert_der,
+        &pubkeys,
+        lock_hash.as_ref(),
+        Some(boot_id),
+    );
 
     let st2 = st.clone();
     match tokio::task::spawn_blocking(move || st2.platform.evidence(&report_data)).await {
@@ -329,6 +336,7 @@ async fn attestation(
                     .map(|d| d.as_secs())
                     .unwrap_or(0),
                 cert_sha256: sha2::Sha256::digest(&cert_der).into(),
+                boot_id: *boot_id,
                 clock: st.clock.as_ref().map(|c| crate::status_page::ClockView {
                     floor: c.floor_epoch(),
                     trusted_epoch: c.trusted_epoch(),
@@ -355,6 +363,7 @@ async fn attestation(
             "tls_certificate": cert_pem,
             "pubkeys": pubkeys.iter().map(|k| format!("0x{}", hex::encode(k))).collect::<Vec<_>>(),
             "cluster_lock_hash": lock_hash.map(|h| format!("0x{}", hex::encode(h))),
+            "boot_id": format!("0x{}", hex::encode(boot_id)),
         }))
         .into_response(),
         Ok(Err(e @ PlatformError::Tee(tee::TeeError::Unavailable))) => {

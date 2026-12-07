@@ -344,6 +344,7 @@ never keys, pubkeys or tokens. It is not served in keymanager import mode. In a 
 | Metric | Type | Meaning |
 |---|---|---|
 | `dvtee_build_info{version,network,platform}` | gauge | Always 1 |
+| `dvtee_boot_info{boot_id}` | gauge | Always 1. The boot id is random per start and bound into the attestation evidence; two at once for one signer (same TLS certificate) mean a cloned guest |
 | `dvtee_keys` | gauge | Keys loaded |
 | `dvtee_sign_requests_total{type,result}` | counter | Sign requests. `type` is the request type in lower case (`unknown` before the body parses); `result` is `signed`, `bad_request`, `not_found`, `forbidden`, `refused_slashing`, `refused_floor`, `refused_horizon`, `refused_source`, `not_ready`, `stale` or `error`. Requests refused by the token check before the handler aren't counted |
 | `dvtee_sign_duration_seconds{type}` | histogram | Request to signature, for signed requests (buckets 1 ms to 5 s) |

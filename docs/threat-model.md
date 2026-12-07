@@ -49,13 +49,13 @@ A maintainer key cannot admit an image or move a share.
 |---|---|---|---|
 | **Root on one operator's host** | Stop, pause or slow the guest; clone it; roll back or drop writes to its disk; feed it any request through the validator client's credentials; hand it a wrong cluster lock before its first start | Read a share or the TLS key; get a signature over a root it chose (the guest computes every root from typed fields); get a slashable message from this guest past its watermarks; complete a slashable pair alone (needs `2t − n` shares); change the pinned fee recipient or lock; exit without the exit-role credential | Built, except where the rows below say planned |
 | … rolling the disk back to an old snapshot | Restart the guest with older watermarks | Re-sign epochs before the restart: the start floor refuses everything up to the trusted epoch plus a margin | Start floor: built with this release series; peer-witness time: planned |
-| … cloning the guest | Run two copies of one share | Complete a slashable pair: two copies are one index, and with `2t − n ≥ 2` another honest signer must sign both messages | By cluster shape |
+| … cloning the guest | Run two live copies of one share at once: boot two guests of the same image on the same chip from copies of the sealed data disk. Both unseal, and the start floor doesn't help, because it only orders runs one after another | Complete a slashable pair in a DV: two copies are one index, and with `2t − n ≥ 2` another honest signer must sign both messages. Clone unnoticed: each start draws a random boot id, bound into the attestation evidence and exported as `dvtee_boot_info`, so two live boot ids for one TLS certificate show a clone | DV: by cluster shape. Detection: built (boot id). Prevention (a lease witnessed by peers): planned. **Solo use has no protection against a concurrent clone** |
 | … swapping the cluster lock before first start | Pin a fake lock built around the real shares (the lock's aggregate signature has no proof of possession) | Hide it: the pinned lock hash is in the attestation evidence, and peers compare it with their own lock | Built; peers checking it automatically is planned (charon) |
 | **A stolen validator-client credential** (certificate or token) | Request duties | Exit or deposit (separate roles); sign anything slashable past the watermarks | Built |
 | **Root on `t − 1` hosts** | All of the above on each | Reach threshold; start a ceremony | By threshold |
 | **Root on `t` hosts** | Authorise a ceremony, including a recover into a key they control | — this is threshold compromise | Raising this bar with in-guest attestation checks is an open design question |
 | **A malicious image** | Anything inside its own guest | Get a share, unless `t` operators signed an order admitting its measurement | Recover and ceremony orders: planned |
-| **The cloud or hosting provider** | Everything root on the host can; stop the machine | Unseal the disk (the key is derived by the chip, not by a cloud KMS) | Built (signer side); first hardware run pending |
+| **The cloud or hosting provider** | Everything root on the host can; stop the machine | Unseal the disk (the key is derived by the chip, not by a cloud KMS) | Built; running on SEV-SNP hardware on Hoodi |
 | **Network attacker** | Delay or block traffic | Impersonate the signer (TLS key bound into attestation) or a client (pinned certificates, tokens) | Built |
 
 ## Out of scope
@@ -78,4 +78,12 @@ A maintainer key cannot admit an image or move a share.
 - A signer without mTLS or tokens checks no client roles. Lodestar supports neither, so it relies on
   network isolation.
 - The trusted clock comes from servers outside the cluster until peer timestamps exist.
+- **Concurrent clones.** Root on a host can run two guests of one share at once from copies of the sealed
+  disk on the same chip. In a DV with `2t − n ≥ 2` that can't produce a slashable pair alone, because another
+  honest signer would have to sign both messages. It behaves like one misbehaving operator, which the
+  threshold already tolerates. For solo use, a full key, it can produce a slashable pair. DVTEE detects
+  clones rather than prevents them: each start has a random boot id, bound into the evidence, logged, shown
+  on the status page and exported as `dvtee_boot_info`. Alert when one signer's certificate shows more than
+  one boot id at once. Prevention needs the signer to hold a lease that the cluster's other signers witness
+  before it signs slashable messages, which is planned together with peer-witnessed time.
 - Nothing has been audited.
