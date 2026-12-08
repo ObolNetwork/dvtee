@@ -47,8 +47,16 @@ signer/fuzz/run.sh --time 86400 --jobs 16 sign_request
   * `artifacts/<target>/`: failing inputs (`crash-*`, `oom-*`, `timeout-*`, `leak-*`), each minimized next to it
     as `minimized-<name>`.
   * `logs/<target>.log`: libFuzzer's output.
-  * `summary.txt`: one line per target, with executions, executions per second, coverage and new failures.
-* **Exit status.** `run.sh` exits 1 if any target produced a failure.
+  * `summary.txt`: a header line per run (time, commit, budget, jobs), then one line per target, with
+    executions, executions per second, coverage and new failures. It is appended to, never truncated.
+* **Exit status.** `run.sh` exits 1 if any target produced a failure, and 130 when stopped.
+* **Jobs.** `--jobs` defaults to a quarter of the CPUs. On a machine that also does other work, keep it there:
+  half the cores saturated a 12-core host shared with builds.
+* **Stopping and restarting.** Stop a run with Ctrl-C, or `kill -TERM` the `run.sh` process. It stops the
+  running target's whole process group. Don't signal `cargo-fuzz` or libFuzzer directly: with more than one job,
+  libFuzzer runs in fork mode and ignores SIGINT. To resume, run `run.sh` again with the targets that hadn't
+  finished and the same `--out`. The corpus carries over, earlier summary lines are kept, and existing failures
+  aren't counted again.
 * **Budgets.** 60 s per target shows the setup works. An hour per target is a daily run. Give each target at least
   24 hours before calling it clean, and repeat after any change to the code it covers.
 * **CI.** `.github/workflows/fuzz.yml` runs 300 s per target weekly or on demand. It is never required to pass a
@@ -113,8 +121,10 @@ its prompt, with a clone of the repo on a fuzzing machine. Its only output is a 
 
 1. **Update.** `git fetch origin && git checkout --detach origin/main`. Note the commit.
 2. **Fuzz.**
-   * Run `signer/fuzz/run.sh --time 3600 --jobs <cores/2>`, keeping `signer/fuzz/out/` from the previous run so
-     the corpus keeps growing.
+   * Run `signer/fuzz/run.sh --time 3600`, keeping `signer/fuzz/out/` from the previous run so the corpus keeps
+     growing. The default jobs (a quarter of the cores) leave room for other work; if the machine's load stays
+     above its core count for 10 minutes, stop the run, then resume it with half the jobs (see "Stopping and
+     restarting" above).
    * Record each target's line from `summary.txt`.
    * If a target's coverage hasn't grown in a week, say so: it may need new seeds.
 3. **Differential.** Run `e2e/differential/run.sh 2000 <the day number as the seed>`. Record the per-template
