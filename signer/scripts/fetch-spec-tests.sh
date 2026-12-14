@@ -18,13 +18,17 @@
 #   SPEC_TESTS_DIR=$PWD/spec-tests cargo test --test spec_tests -- --nocapture
 set -euo pipefail
 
-CS_VERSION=v1.7.0-beta.4
-CS_MAINNET_SHA256=67762986572372a08d3b182535aa760433c86e174e14e0bbd756f350dd19398c
+CS_VERSION=v1.7.0-beta.6
+CS_MAINNET_SHA256=196223aae66b96c35869c71e9f2d50c6c51e78777ad1bfc420ac0d54f3444ba3
 SSZ_VERSION=v0.1.0
 SSZ_SHA256=e2a65f032b59835c26127295293ea1bc07d7ca0ea1fe0e4f1128dffed333f878
 
 # fork:Type pairs from the consensus spec tests.
 SSZ_STATIC=(
+  heze:AggregateAndProof heze:Attestation heze:AttestationData heze:BeaconBlockHeader
+  heze:ExecutionPayload heze:ExecutionPayloadEnvelope heze:ExecutionRequests
+  heze:PayloadAttestationData heze:ProposerPreferences heze:Withdrawal
+  heze:ValidatorPQRegistrationRequest heze:BuilderPQRegistrationRequest
   gloas:AggregateAndProof gloas:Attestation gloas:AttestationData gloas:BeaconBlockHeader
   gloas:ExecutionPayload gloas:ExecutionPayloadEnvelope gloas:ExecutionRequests
   gloas:PayloadAttestationData gloas:ProposerPreferences gloas:Withdrawal

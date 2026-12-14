@@ -81,7 +81,7 @@ fn gloas_examples() {
                 // Its root is still computable.
                 assert!(matches!(result, Err(PrepareError::Refused(_))), "{name}");
                 assert_eq!(e.version, "GLOAS");
-                e.data.root().unwrap();
+                e.data.root(dvtee::network::ForkName::Gloas).unwrap();
             }
             _ => {
                 let p = result.unwrap_or_else(|e| panic!("{name}: {e}"));

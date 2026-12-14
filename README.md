@@ -6,7 +6,7 @@
 <a href="https://github.com/ObolNetwork/dvtee/actions/workflows/signer.yml"><img src="https://github.com/ObolNetwork/dvtee/actions/workflows/signer.yml/badge.svg" alt="CI"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-BUSL--1.1-blue.svg" alt="License: BUSL-1.1"></a>
 <img src="https://img.shields.io/badge/status-experimental-orange.svg" alt="Status: experimental">
-<img src="https://img.shields.io/badge/forks-Electra%20%C2%B7%20Fulu%20%C2%B7%20Gloas-6f42c1.svg" alt="Forks: Electra, Fulu, Gloas">
+<img src="https://img.shields.io/badge/forks-Electra%20%C2%B7%20Fulu%20%C2%B7%20Gloas%20%C2%B7%20Heze-6f42c1.svg" alt="Forks: Electra, Fulu, Gloas, Heze">
 <img src="https://img.shields.io/badge/TEE-AMD%20SEV--SNP-ed1c24.svg" alt="TEE: AMD SEV-SNP">
 </p>
 
@@ -74,10 +74,11 @@ image upgrades instead of trusting any single enclave.
 * **Signs only what it can verify.** It never signs a client-supplied 32-byte root.
   * Signing roots are cross-checked byte for byte against go-eth2-client with herumi BLS (the stack charon
     uses), the consensus spec tests and Web3Signer's own examples.
-* **Every Web3Signer eth2 request type through Gloas:**
+* **Every Web3Signer eth2 request type through Gloas, and Heze:**
   * attestations, blocks, aggregates and sync committee duties;
   * exits, registrations and deposits;
-  * payload attestations, proposer preferences and self-built payload envelopes.
+  * payload attestations, proposer preferences and self-built payload envelopes;
+  * Heze (consensus-specs v1.7.0-beta.6), checked against hegota-devnet-0 blocks.
 * **EIP-3076 slashing protection,** checked against the interchange test suite, with import and export.
 * **Pinned to the cluster lock.** The signer pins the charon lock on first start and checks its hashes and
   aggregate signature. After that it refuses any other lock, and any fee recipient the lock didn't agree.

@@ -54,9 +54,10 @@ fn required_role(body: &SignBody) -> Role {
     }
 }
 
-/// Sign requests carry at most a Gloas execution payload envelope: a full
+/// Sign requests carry at most an execution payload envelope: a full
 /// execution payload, hex-encoded. EIP-7934 caps the RLP block at 10 MiB,
-/// which is ~20 MiB as JSON hex, plus the block access list.
+/// which is ~20 MiB as JSON hex, plus the block access list. Heze's two
+/// registration request lists add at most ~0.6 MiB as JSON hex.
 const SIGN_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 pub fn router(state: Arc<AppState>) -> Router {

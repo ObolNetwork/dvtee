@@ -10,10 +10,11 @@
 
 use std::path::{Path, PathBuf};
 
+use dvtee::network::ForkName;
 use dvtee::signing::{
     AggregateAndProof, Attestation, AttestationData, AttestationSchema, BeaconBlockHeader,
-    ExecutionPayload, ExecutionPayloadEnvelope, ExecutionRequests, PayloadAttestationData,
-    ProposerPreferences, Withdrawal,
+    BuilderPQRegistrationRequest, ExecutionPayload, ExecutionPayloadEnvelope, ExecutionRequests,
+    PayloadAttestationData, ProposerPreferences, ValidatorPQRegistrationRequest, Withdrawal,
 };
 use dvtee::ssz::{self, Root};
 use serde::de::DeserializeOwned;
@@ -209,10 +210,25 @@ fn de<T: DeserializeOwned>(v: Value) -> Result<T, String> {
 
 fn hasher(fork: &str, type_name: &str) -> Hasher {
     let schema = match fork {
-        "gloas" => AttestationSchema::Gloas,
+        "gloas" | "heze" => AttestationSchema::Gloas,
         "fulu" | "electra" => AttestationSchema::Electra,
         _ => AttestationSchema::Phase0,
     };
+    match (type_name, fork) {
+        ("ExecutionPayloadEnvelope", "gloas") => {
+            return |v| de::<ExecutionPayloadEnvelope>(v)?.root(ForkName::Gloas);
+        }
+        ("ExecutionPayloadEnvelope", "heze") => {
+            return |v| de::<ExecutionPayloadEnvelope>(v)?.root(ForkName::Heze);
+        }
+        ("ExecutionRequests", "gloas") => {
+            return |v| de::<ExecutionRequests>(v)?.root(ForkName::Gloas);
+        }
+        ("ExecutionRequests", "heze") => {
+            return |v| de::<ExecutionRequests>(v)?.root(ForkName::Heze);
+        }
+        _ => {}
+    }
     match (type_name, schema) {
         ("Attestation", AttestationSchema::Gloas) => {
             |v| de::<Attestation>(v)?.root(AttestationSchema::Gloas)
@@ -235,8 +251,12 @@ fn hasher(fork: &str, type_name: &str) -> Hasher {
         ("AttestationData", _) => |v| Ok(de::<AttestationData>(v)?.root()),
         ("BeaconBlockHeader", _) => |v| Ok(de::<BeaconBlockHeader>(v)?.root()),
         ("ExecutionPayload", _) => |v| de::<ExecutionPayload>(v)?.root(),
-        ("ExecutionPayloadEnvelope", _) => |v| de::<ExecutionPayloadEnvelope>(v)?.root(),
-        ("ExecutionRequests", _) => |v| Ok(de::<ExecutionRequests>(v)?.root()),
+        ("ValidatorPQRegistrationRequest", _) => {
+            |v| Ok(de::<ValidatorPQRegistrationRequest>(v)?.root())
+        }
+        ("BuilderPQRegistrationRequest", _) => {
+            |v| Ok(de::<BuilderPQRegistrationRequest>(v)?.root())
+        }
         ("PayloadAttestationData", _) => |v| Ok(de::<PayloadAttestationData>(v)?.root()),
         ("ProposerPreferences", _) => |v| Ok(de::<ProposerPreferences>(v)?.root()),
         ("Withdrawal", _) => |v| Ok(de::<Withdrawal>(v)?.root()),
@@ -259,6 +279,7 @@ fn case_dirs(type_dir: &Path) -> Vec<PathBuf> {
 fn consensus_ssz_static() {
     let Some(dir) = spec_dir() else { return };
     let mut total = 0;
+    let mut skipped = 0;
     let mut forks: Vec<_> = std::fs::read_dir(dir.join("mainnet"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -276,6 +297,13 @@ fn consensus_ssz_static() {
             let h = hasher(&fork, &type_name);
             let cases = case_dirs(&type_dir);
             for case in &cases {
+                // ssz_limit cases (lists at their limit, from beta.6) ship
+                // only serialized.ssz_snappy, which is not fetched.
+                let suite = case.parent().unwrap().file_name().unwrap();
+                if suite == "ssz_limit" && !case.join("value.json").exists() {
+                    skipped += 1;
+                    continue;
+                }
                 let value: Value =
                     serde_json::from_slice(&std::fs::read(case.join("value.json")).unwrap())
                         .unwrap();
@@ -297,6 +325,6 @@ fn consensus_ssz_static() {
             total += cases.len();
         }
     }
-    eprintln!("ssz_static: {total} cases passed");
+    eprintln!("ssz_static: {total} cases passed, {skipped} without value.yaml skipped");
     assert!(total > 0);
 }

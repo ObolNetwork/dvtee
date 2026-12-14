@@ -128,7 +128,8 @@ impl<'de> Deserialize<'de> for U256Le {
 
 // ---------------------------------------------------------------------------
 // Request types (https://consensys.github.io/web3signer/web3signer-eth2.html,
-// Gloas types from ethereum/remote-signing-api v1.4.0).
+// Gloas types from ethereum/remote-signing-api v1.4.0). remote-signing-api
+// has no Heze yet: Heze requests use the same types with `version` "HEZE".
 
 #[derive(Deserialize, Debug)]
 pub struct SignRequest {
@@ -251,7 +252,8 @@ impl SignBody {
     }
 }
 
-/// `{"version": "GLOAS", "data": ...}` wrapper of the v1.4.0 request types.
+/// `{"version": "GLOAS", "data": ...}` wrapper of the v1.4.0 request types
+/// (`"HEZE"` from Heze on).
 #[derive(Deserialize, Debug)]
 pub struct Versioned<T> {
     pub version: String,
@@ -483,6 +485,26 @@ pub struct BuilderExitRequest {
     pub pubkey: Bytes<48>,
 }
 
+// Heze (consensus-specs v1.7.0-beta.6, EIP-8483).
+
+#[derive(Deserialize, Debug)]
+pub struct ValidatorPQRegistrationRequest {
+    pub source_address: Bytes<20>,
+    pub validator_pubkey: Bytes<48>,
+    pub pq_data: Bytes<72>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct BuilderPQRegistrationRequest {
+    pub source_address: Bytes<20>,
+    pub builder_pubkey: Bytes<48>,
+    pub pq_data: Bytes<36>,
+}
+
+/// Gloas has the first five lists; Heze adds the two registration lists.
+/// Those are `Option` because an absent list and an empty one hash
+/// differently: the fork at the envelope's slot decides which shape is
+/// hashed, and a request carrying the other shape is refused.
 #[derive(Deserialize, Debug)]
 pub struct ExecutionRequests {
     pub deposits: Vec<DepositRequest>,
@@ -490,6 +512,10 @@ pub struct ExecutionRequests {
     pub consolidations: Vec<ConsolidationRequest>,
     pub builder_deposits: Vec<BuilderDepositRequest>,
     pub builder_exits: Vec<BuilderExitRequest>,
+    #[serde(default)]
+    pub validator_pq_registrations: Option<Vec<ValidatorPQRegistrationRequest>>,
+    #[serde(default)]
+    pub builder_pq_registrations: Option<Vec<BuilderPQRegistrationRequest>>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -684,8 +710,30 @@ impl ExecutionPayload {
     }
 }
 
-impl ExecutionRequests {
+impl ValidatorPQRegistrationRequest {
     pub fn root(&self) -> Root {
+        ssz::container(&[
+            ssz::bytes_vector(&self.source_address.0),
+            ssz::bytes_vector(&self.validator_pubkey.0),
+            ssz::bytes_vector(&self.pq_data.0),
+        ])
+    }
+}
+
+impl BuilderPQRegistrationRequest {
+    pub fn root(&self) -> Root {
+        ssz::container(&[
+            ssz::bytes_vector(&self.source_address.0),
+            ssz::bytes_vector(&self.builder_pubkey.0),
+            ssz::bytes_vector(&self.pq_data.0),
+        ])
+    }
+}
+
+impl ExecutionRequests {
+    /// `hash_tree_root` of the fork's `ExecutionRequests`: Gloas (five
+    /// fields) or Heze (seven). Earlier forks have no envelope.
+    pub fn root(&self, fork: ForkName) -> Result<Root, String> {
         let deposits: Vec<Root> = self
             .deposits
             .iter()
@@ -743,21 +791,57 @@ impl ExecutionRequests {
                 ])
             })
             .collect();
-        ssz::progressive_container_dense(&[
+        let mut fields = vec![
             ssz::progressive_list(&deposits),
             ssz::progressive_list(&withdrawals),
             ssz::progressive_list(&consolidations),
             ssz::progressive_list(&builder_deposits),
             ssz::progressive_list(&builder_exits),
-        ])
+        ];
+        let pq = (
+            &self.validator_pq_registrations,
+            &self.builder_pq_registrations,
+        );
+        match fork {
+            ForkName::Gloas => {
+                if pq.0.is_some() || pq.1.is_some() {
+                    return Err(
+                        "GLOAS execution_requests must not have validator_pq_registrations or builder_pq_registrations"
+                            .into(),
+                    );
+                }
+            }
+            ForkName::Heze => {
+                let (Some(validators), Some(builders)) = pq else {
+                    return Err(
+                        "HEZE execution_requests need validator_pq_registrations and builder_pq_registrations"
+                            .into(),
+                    );
+                };
+                let validators: Vec<Root> = validators
+                    .iter()
+                    .map(ValidatorPQRegistrationRequest::root)
+                    .collect();
+                let builders: Vec<Root> = builders
+                    .iter()
+                    .map(BuilderPQRegistrationRequest::root)
+                    .collect();
+                fields.push(ssz::progressive_list(&validators));
+                fields.push(ssz::progressive_list(&builders));
+            }
+            f => return Err(format!("{f} has no execution payload envelope")),
+        }
+        Ok(ssz::progressive_container_dense(&fields))
     }
 }
 
 impl ExecutionPayloadEnvelope {
-    pub fn root(&self) -> Result<Root, String> {
+    /// The envelope's fields are the same in Gloas and Heze; Heze changes
+    /// the type of `execution_requests`.
+    pub fn root(&self, fork: ForkName) -> Result<Root, String> {
         Ok(ssz::progressive_container_dense(&[
             self.payload.root()?,
-            self.execution_requests.root(),
+            self.execution_requests.root(fork)?,
             ssz::uint64(self.builder_index.0),
             self.beacon_block_root.0,
             self.parent_beacon_block_root.0,
@@ -890,20 +974,25 @@ fn check_version(net: &Network, version: &str, slot: u64) -> Result<ForkName, Pr
     Ok(fork)
 }
 
-/// Gloas-only request types: `version` must be GLOAS and the network must be
-/// in Gloas at `slot` by its known schedule.
-fn require_gloas(net: &Network, version: &str, slot: u64) -> Result<(), PrepareError> {
-    if parse_version(version)? != ForkName::Gloas {
-        return Err(PrepareError::Invalid(format!(
-            "version must be GLOAS, got {version:?}"
-        )));
-    }
+/// Request types new in Gloas: the network's known schedule must put `slot`
+/// in Gloas or later, and `version` must name that fork. The schedule, not
+/// the request, picks the fork whose types are hashed.
+fn require_gloas_or_later(
+    net: &Network,
+    version: &str,
+    slot: u64,
+) -> Result<ForkName, PrepareError> {
+    let fork = parse_version(version)?;
     match net.fork_at_slot(slot) {
-        Some(f) if f.name == ForkName::Gloas => Ok(()),
-        Some(f) => Err(PrepareError::Invalid(format!(
-            "slot {slot} is in {}, not GLOAS",
+        Some(f) if f.name < ForkName::Gloas => Err(PrepareError::Invalid(format!(
+            "slot {slot} is in {}, before GLOAS",
             f.name
         ))),
+        Some(f) if f.name != fork => Err(PrepareError::Invalid(format!(
+            "version {fork} does not match fork {} at slot {slot}",
+            f.name
+        ))),
+        Some(f) => Ok(f.name),
         None => Err(PrepareError::Invalid(
             "Gloas request types need a network with a fork schedule (a preset or a config.yaml --network)"
                 .into(),
@@ -1156,7 +1245,7 @@ pub fn prepare(
         } => {
             check_net(fork_info)?;
             let slot = m.data.slot.0;
-            require_gloas(net, &m.version, slot)?;
+            require_gloas_or_later(net, &m.version, slot)?;
             // validator.md get_payload_attestation_message_signature.
             let domain = fork_info.domain(DOMAIN_PTC_ATTESTER, epoch_at_slot(slot));
             (
@@ -1171,7 +1260,7 @@ pub fn prepare(
         } => {
             check_net(fork_info)?;
             let slot = p.data.proposal_slot.0;
-            require_gloas(net, &p.version, slot)?;
+            require_gloas_or_later(net, &p.version, slot)?;
             // validator.md get_signed_proposer_preferences: the fork version
             // of the proposal epoch (from the schedule, not fork_info, which
             // describes the current state: preferences for the first Gloas
@@ -1198,7 +1287,7 @@ pub fn prepare(
             // slot. The slashing database checks that this key signed a block
             // with this root at this slot, which pins the slot.
             let slot = env.payload.slot_number.0;
-            require_gloas(net, &e.version, slot)?;
+            let fork = require_gloas_or_later(net, &e.version, slot)?;
             if env.builder_index.0 != BUILDER_INDEX_SELF_BUILD {
                 return Err(PrepareError::Refused(format!(
                     "EXECUTION_PAYLOAD_ENVELOPE with builder_index {}: validator keys sign only self-built payloads",
@@ -1210,7 +1299,7 @@ pub fn prepare(
             let domain = fork_info.domain(DOMAIN_BEACON_BUILDER, epoch_at_slot(slot));
             (
                 "EXECUTION_PAYLOAD_ENVELOPE",
-                compute_signing_root(&env.root()?, &domain),
+                compute_signing_root(&env.root(fork)?, &domain),
                 Some(SlashingCheck::OwnBlockPayload {
                     slot,
                     block_root: env.beacon_block_root.0,
@@ -1225,7 +1314,7 @@ pub fn prepare(
         SignBody::BuilderRequestAuth {
             builder_request_auth: a,
         } => {
-            require_gloas(net, &a.version, a.data.slot.0)?;
+            require_gloas_or_later(net, &a.version, a.data.slot.0)?;
             // builder-specs: compute_domain(DOMAIN_BUILDER_REQUEST_AUTH), i.e.
             // genesis fork version and a zero genesis validators root.
             let domain = compute_domain(
