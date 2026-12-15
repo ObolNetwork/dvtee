@@ -13,7 +13,7 @@ from the code.
 
 * **The signer (`signer/`, binary `dvtee`) is a small Rust Web3Signer-compatible eth2 signer**
   with:
-  * recomputed signing roots for every request type through Gloas, cross-checked against
+  * recomputed signing roots for every request type through Heze, cross-checked against
     go-eth2-client with herumi BLS, the consensus spec tests and Web3Signer's own examples;
   * durable EIP-3076 slashing protection, checked against the EIP-3076 interchange tests;
   * TLS terminated inside the guest, plus optional pinned-cert mTLS;
@@ -62,7 +62,7 @@ reviewed at the same time and are superseded by `signer/`.
 
 * **Web3Signer eth2 API.** `POST /api/v1/eth2/sign/{pubkey}`, `GET /api/v1/eth2/publicKeys`,
   `/upcheck` and `/healthcheck`, with text or JSON responses selected by `Accept`.
-* **Request types through Gloas.** ATTESTATION, BLOCK_V2 (header), RANDAO_REVEAL,
+* **Request types through Heze.** ATTESTATION, BLOCK_V2 (header), RANDAO_REVEAL,
   AGGREGATION_SLOT, AGGREGATE_AND_PROOF (v1 and V2, phase0 to Gloas), the three sync committee types,
   VOLUNTARY_EXIT (EIP-7044), VALIDATOR_REGISTRATION and DEPOSIT, plus the Gloas types
   PAYLOAD_ATTESTATION_MESSAGE, PROPOSER_PREFERENCES, EXECUTION_PAYLOAD_ENVELOPE (self-built blocks

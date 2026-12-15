@@ -87,8 +87,9 @@ cargo build --release
 The signer needs each network's genesis validators root and fork schedule. It cannot take them from
 the request.
 
-* **`--network mainnet|hoodi|sepolia`.** These presets carry every fork version and epoch up to Gloas.
-  Gloas is not scheduled on mainnet or Hoodi. It is scheduled on Sepolia at epoch 353024.
+* **`--network mainnet|hoodi|sepolia`.** These presets carry every fork version and epoch up to Heze.
+  Gloas is not scheduled on mainnet. It is scheduled on Hoodi at epoch 143616 and on Sepolia at
+  epoch 353024. Heze is scheduled on none of them.
 * **`--network <path/to/config.yaml> --genesis-validators-root <hex>`.** As with Web3Signer's and
   Teku's `--network`, a value that is a path (it contains `/` or ends in `.yaml`) is read as a standard
   consensus `config.yaml`, such as a Kurtosis devnet's `network-configs/config.yaml`. The config file
@@ -96,9 +97,16 @@ the request.
   request instead; dvtee pins it). URLs are not fetched. Use it
   for devnets, and for a public network whose schedule changed after this build. Only flat
   `KEY: value` lines are read. The config is refused if `PRESET_BASE` is not `mainnet`, if the
-  schedule is inconsistent, or if it schedules a fork after Gloas.
+  schedule is inconsistent, or if it schedules a fork after Heze. For example, hegota-devnet-0 (Heze at
+  epoch 20; its config is vendored in `tests/vectors/hegota-devnet-0/`):
+
+  ```sh
+  dvtee serve --network tests/vectors/hegota-devnet-0/config.yaml \
+    --genesis-validators-root 0x6f6eb007bdee560cf5b6e71cc10e6f82a5609de5d86f00289eb095878a8807c1 \
+    --genesis-time 1797247200 ...
+  ```
 * **`--network custom:<gvr>:<genesis_fork_version>:<capella_fork_version>`.** This still works but has
-  no fork schedule. Versions are taken from the request, and the Gloas-only request types are refused.
+  no fork schedule. Versions are taken from the request, and the request types new in Gloas are refused.
 
 ## Keymanager import: shares straight from `charon dkg`
 
@@ -150,6 +158,11 @@ Supported request types:
   * `PAYLOAD_ATTESTATION_MESSAGE`, `PROPOSER_PREFERENCES` and `BUILDER_REQUEST_AUTH`;
   * `EXECUTION_PAYLOAD_ENVELOPE`, for self-built payloads only (see below);
   * the `GLOAS` versions of `BLOCK_V2` and `AGGREGATE_AND_PROOF_V2`.
+* Heze (consensus-specs v1.7.0-beta.6). remote-signing-api has no Heze version yet; the same request
+  types are taken with `version` `HEZE`. The only signed container Heze changes is
+  `ExecutionRequests` inside `EXECUTION_PAYLOAD_ENVELOPE`, which gains `validator_pq_registrations`
+  and `builder_pq_registrations` (EIP-8483). Its removal of `eth1_data` and `deposits` (EIP-8015)
+  changes only the block body, and blocks are signed as headers.
 * `EXECUTION_PAYLOAD_BID` is always refused with 403. Builders sign bids, validators do not.
 
 The signer always recomputes the signing root itself. A `signingRoot` sent by the client is only
@@ -157,8 +170,12 @@ compared against the computed one.
 
 The network's fork schedule decides what a request may claim:
 * **V2 requests.** The `version` of a V2 request must name the fork at its slot. This applies to
-  `BLOCK_V2`, `AGGREGATE_AND_PROOF_V2` and the Gloas types.
-* **Gloas-only types.** These also need Gloas to be active at their slot.
+  `BLOCK_V2`, `AGGREGATE_AND_PROOF_V2` and the types new in Gloas.
+* **Types new in Gloas.** These also need Gloas or a later fork to be active at their slot.
+* **`EXECUTION_PAYLOAD_ENVELOPE` requests.** The fork at `payload.slot_number` picks the
+  `ExecutionRequests` type: five lists in Gloas, seven in Heze. A Gloas envelope that carries the Heze
+  lists, or a Heze envelope without them, is refused, as an absent list and an empty one hash
+  differently.
 * **v1 `AGGREGATE_AND_PROOF`.** Lighthouse and Teku still send the v1 type after Electra. It carries no
   version, so the fork at the aggregate's slot picks the attestation schema: phase0, Electra, or the
   Gloas progressive container. `committee_bits` must be present from Electra on and absent before.
@@ -420,8 +437,12 @@ cargo test --features insecure-dev
   scheduled at epoch 60000 (`tests/vectors/gloas-config.yaml`).
 * **Web3Signer examples.** `tests/web3signer_examples.rs` checks Web3Signer 26.9.0's OpenAPI Gloas
   request examples (Apache-2.0, vendored in `tests/vectors/`).
-* **Spec tests.** The consensus spec tests (v1.7.0-beta.4 `ssz_static`) and the ssz-specs progressive
-  vectors are not vendored. Fetch and run them with:
+* **hegota-devnet-0.** `tests/hegota_devnet.rs` checks the signing roots of the last Gloas block and
+  the first two Heze blocks and their envelopes (one with 19 registration requests, one with none)
+  against the signatures the devnet's proposers made, and that requests claiming the wrong fork or
+  carrying the wrong request lists are refused.
+* **Spec tests.** The consensus spec tests (v1.7.0-beta.6 `ssz_static`, Gloas and Heze) and the
+  ssz-specs progressive vectors are not vendored. Fetch and run them with:
 
   ```sh
   scripts/fetch-spec-tests.sh            # streams ~1 GB, extracts ~1 MB into spec-tests/

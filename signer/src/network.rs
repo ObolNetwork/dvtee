@@ -25,10 +25,11 @@ pub enum ForkName {
     Electra,
     Fulu,
     Gloas,
+    Heze,
 }
 
 impl ForkName {
-    pub const ALL: [ForkName; 8] = [
+    pub const ALL: [ForkName; 9] = [
         ForkName::Phase0,
         ForkName::Altair,
         ForkName::Bellatrix,
@@ -37,6 +38,7 @@ impl ForkName {
         ForkName::Electra,
         ForkName::Fulu,
         ForkName::Gloas,
+        ForkName::Heze,
     ];
 
     /// Upper-case name as used in Web3Signer `version` fields and config keys.
@@ -50,6 +52,7 @@ impl ForkName {
             ForkName::Electra => "ELECTRA",
             ForkName::Fulu => "FULU",
             ForkName::Gloas => "GLOAS",
+            ForkName::Heze => "HEZE",
         }
     }
 
@@ -84,7 +87,7 @@ pub struct Network {
     pub capella_fork_version: [u8; 4],
     /// One entry per fork in `ForkName::ALL` order, or empty when unknown
     /// (`custom:`), in which case fork-dependent checks fall back to what the
-    /// request says and Gloas-only request types are refused.
+    /// request says and request types new in Gloas are refused.
     pub forks: Vec<ScheduledFork>,
     /// Unix time of slot 0. Known for presets; a config.yaml or `custom:`
     /// network gets it from `--genesis-time`. Only the start floor uses it.
@@ -146,7 +149,7 @@ impl Network {
     ///
     /// Only flat `KEY: value` lines are read: `PRESET_BASE`, `CONFIG_NAME`,
     /// `GENESIS_FORK_VERSION` and `<FORK>_FORK_VERSION`/`<FORK>_FORK_EPOCH`
-    /// up to Gloas. A fork whose keys are absent counts as unscheduled.
+    /// up to Heze. A fork whose keys are absent counts as unscheduled.
     pub fn from_config_yaml(config: &str, genesis_validators_root: Root) -> Result<Self, String> {
         let mut kv = std::collections::HashMap::new();
         for line in config.lines() {
@@ -234,7 +237,7 @@ impl Network {
         };
         net.validate_schedule()?;
 
-        // A fork after Gloas would change the signing rules in ways this
+        // A fork after Heze would change the signing rules in ways this
         // signer does not know about.
         for (k, v) in &kv {
             if let Some(fork) = k.strip_suffix("_FORK_EPOCH")
@@ -276,8 +279,8 @@ impl Network {
     }
 }
 
-/// (version, epoch) per fork from Altair to Gloas.
-type Schedule = [([u8; 4], u64); 7];
+/// (version, epoch) per fork from Altair to Heze.
+type Schedule = [([u8; 4], u64); 8];
 
 fn net(name: &str, gvr: &str, genesis_time: u64, genesis: [u8; 4], schedule: Schedule) -> Network {
     let mut root = [0u8; 32];
@@ -309,8 +312,10 @@ fn net(name: &str, gvr: &str, genesis_time: u64, genesis: [u8; 4], schedule: Sch
 
 impl Network {
     /// Fork schedules from eth-clients/{hoodi,sepolia} metadata/config.yaml
-    /// and consensus-specs configs/mainnet.yaml (2026-11). Genesis times as
-    /// served by the beacon API's /eth/v1/beacon/genesis.
+    /// and consensus-specs configs/mainnet.yaml (2026-11). Heze is scheduled
+    /// on none of them; its version is consensus-specs' for mainnet and a
+    /// placeholder elsewhere. Genesis times as served by the beacon API's
+    /// /eth/v1/beacon/genesis.
     pub fn presets() -> Vec<Network> {
         const FAR: u64 = FAR_FUTURE_EPOCH;
         vec![
@@ -327,6 +332,7 @@ impl Network {
                     ([0x05, 0, 0, 0], 364032),
                     ([0x06, 0, 0, 0], 411392),
                     ([0x07, 0, 0, 0], FAR),
+                    ([0x08, 0, 0, 0], FAR),
                 ],
             ),
             net(
@@ -343,6 +349,7 @@ impl Network {
                     ([0x70, 0x00, 0x09, 0x10], 50688),
                     // eth-clients/hoodi#35: 2026-12-15 19:12:24 UTC.
                     ([0x80, 0x00, 0x09, 0x10], 143616),
+                    ([0, 0, 0, 0], FAR),
                 ],
             ),
             net(
@@ -358,6 +365,7 @@ impl Network {
                     ([0x90, 0x00, 0x00, 0x74], 222464),
                     ([0x90, 0x00, 0x00, 0x75], 272640),
                     ([0x90, 0x00, 0x00, 0x76], 353024),
+                    ([0, 0, 0, 0], FAR),
                 ],
             ),
         ]
@@ -420,6 +428,13 @@ mod tests {
         assert_eq!(hoodi.fork_at_epoch(2048).unwrap().name, ForkName::Electra);
         assert_eq!(hoodi.fork_at_epoch(143615).unwrap().name, ForkName::Fulu);
         assert_eq!(hoodi.fork_at_epoch(143616).unwrap().name, ForkName::Gloas);
+        // Heze is not scheduled on any preset.
+        for n in Network::presets() {
+            assert_eq!(n.forks.len(), ForkName::ALL.len());
+            let heze = n.forks[ForkName::Heze as usize];
+            assert_eq!(heze.name, ForkName::Heze);
+            assert_eq!(heze.epoch, FAR_FUTURE_EPOCH, "{}", n.name);
+        }
         let sepolia: Network = "sepolia".parse().unwrap();
         assert_eq!(sepolia.fork_at_epoch(353024).unwrap().name, ForkName::Gloas);
         assert_eq!(
@@ -451,6 +466,8 @@ FULU_FORK_VERSION: 0x70000038
 FULU_FORK_EPOCH: 0
 GLOAS_FORK_VERSION: 0x80000038
 GLOAS_FORK_EPOCH: 2
+HEZE_FORK_VERSION: 0x90000038
+HEZE_FORK_EPOCH: 4
 EIP7928_FORK_VERSION: 0xe7928038
 EIP7928_FORK_EPOCH: 18446744073709551615
 BLOB_SCHEDULE:
@@ -467,11 +484,29 @@ BLOB_SCHEDULE:
         assert_eq!(n.fork_at_epoch(1).unwrap().name, ForkName::Fulu);
         let g = n.fork_at_epoch(2).unwrap();
         assert_eq!((g.name, g.version), (ForkName::Gloas, [0x80, 0, 0, 0x38]));
+        assert_eq!(n.fork_at_epoch(3).unwrap().name, ForkName::Gloas);
+        let h = n.fork_at_epoch(4).unwrap();
+        assert_eq!((h.name, h.version), (ForkName::Heze, [0x90, 0, 0, 0x38]));
+        assert_eq!(ForkName::parse("heze"), Some(ForkName::Heze));
 
-        // Gloas absent: unscheduled.
+        // Heze absent or at FAR_FUTURE_EPOCH: unscheduled.
+        let cfg = KURTOSIS_LIKE.replace(
+            "HEZE_FORK_EPOCH: 4",
+            "HEZE_FORK_EPOCH: 18446744073709551615",
+        );
+        let n = Network::from_config_yaml(&cfg, [7; 32]).unwrap();
+        assert_eq!(n.fork_at_epoch(u64::MAX - 1).unwrap().name, ForkName::Gloas);
+        // Heze scheduled without Gloas.
+        let cfg = KURTOSIS_LIKE.replace(
+            "GLOAS_FORK_EPOCH: 2",
+            "GLOAS_FORK_EPOCH: 18446744073709551615",
+        );
+        assert!(Network::from_config_yaml(&cfg, [7; 32]).is_err());
+
+        // Gloas and Heze absent: unscheduled.
         let cfg: String = KURTOSIS_LIKE
             .lines()
-            .filter(|l| !l.starts_with("GLOAS"))
+            .filter(|l| !l.starts_with("GLOAS") && !l.starts_with("HEZE"))
             .map(|l| format!("{l}\n"))
             .collect();
         let n = Network::from_config_yaml(&cfg, [7; 32]).unwrap();

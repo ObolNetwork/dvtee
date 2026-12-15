@@ -492,6 +492,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             .iter()
             .find(|f| f.name == network::ForkName::Gloas && f.epoch != network::FAR_FUTURE_EPOCH)
             .map(|f| f.epoch),
+        heze_epoch = ?network
+            .forks
+            .iter()
+            .find(|f| f.name == network::ForkName::Heze && f.epoch != network::FAR_FUTURE_EPOCH)
+            .map(|f| f.epoch),
         keys = state.keys.len(),
         tls = tls.is_some(),
         mtls = args.tls_known_clients.is_some(),
