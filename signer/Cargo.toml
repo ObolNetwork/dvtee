@@ -28,7 +28,7 @@ pbkdf2 = "=0.13.0"
 # Report and AMD chain signatures (RSA-PSS, ECDSA P-384); already used by rustls.
 ring = "=0.17.14"
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # System CA roots for `verify-evidence --fetch-vcek` (AMD KDS over HTTPS).
 rustls-native-certs = "=0.8.5"
 scrypt = "=0.12.0"
