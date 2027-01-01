@@ -814,7 +814,7 @@ fn verify_evidence(args: &VerifyArgs) -> anyhow::Result<()> {
     let expected = args
         .expected_measurement
         .as_deref()
-        .map(&unhex)
+        .map(unhex)
         .transpose()?;
     let lock_hash: Option<[u8; 32]> = match ev["cluster_lock_hash"].as_str() {
         Some(h) => Some(
@@ -1032,12 +1032,10 @@ fn kds_get(url: &str) -> anyhow::Result<Vec<u8>> {
     if roots.is_empty() {
         bail!("no system CA certificates to reach {host}");
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(dvtee::tls::provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(host.to_string())?;
     let conn = rustls::ClientConnection::new(Arc::new(config), name)?;
     let sock = std::net::TcpStream::connect((host, 443))?;

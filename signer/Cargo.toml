@@ -27,8 +27,8 @@ k256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "st
 pbkdf2 = "=0.13.0"
 # Report and AMD chain signatures (RSA-PSS, ECDSA P-384); already used by rustls.
 ring = "=0.17.14"
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # System CA roots for `verify-evidence --fetch-vcek` (AMD KDS over HTTPS).
 rustls-native-certs = "=0.8.5"
 scrypt = "=0.12.0"
@@ -45,15 +45,15 @@ unicode-normalization = "=0.1.26"
 # Compiled-in CA roots for NTS-KE (the guest has no system trust store).
 webpki-roots = "=1.0.12"
 # Parsing the AMD certificates (ARK, ASK, VCEK) for verify-evidence.
-x509-cert = { version = "=0.3.1", default-features = false }
+x509-cert = { version = "=0.3.2", default-features = false }
 zeroize = "=1.9.2"
 
 # Load test client (`--features load-test`). Already in the lock file through
 # axum and axum-server, except hyper's client-side `want` and `try-lock`.
 # Not linked into the signer binary.
 http-body-util = { version = "=0.1.5", optional = true }
-hyper = { version = "=1.13.0", optional = true, features = ["client", "http1", "http2"] }
-hyper-util = { version = "=0.1.21", optional = true, features = ["tokio"] }
+hyper = { version = "=1.13.1", optional = true, features = ["client", "http1", "http2"] }
+hyper-util = { version = "=0.1.22", optional = true, features = ["tokio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"

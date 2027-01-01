@@ -38,7 +38,7 @@ pub fn tls_config(
     client: Option<ClientCert>,
     http2: bool,
 ) -> anyhow::Result<Arc<ClientConfig>> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = dvtee::tls::provider();
     let algs = provider.signature_verification_algorithms;
     let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?

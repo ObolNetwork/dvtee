@@ -187,7 +187,7 @@ impl Default for Client {
 impl Client {
     /// A client trusting `roots` for NTS-KE (tests use their own CA).
     pub fn with_roots(roots: RootCertStore) -> Self {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = crate::tls::provider();
         let mut tls = ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .expect("TLS 1.3 is supported")
@@ -728,7 +728,7 @@ pub mod testing {
             roots.add(cert.clone()).unwrap();
             let key =
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()));
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = crate::tls::provider();
             let mut cfg = ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()

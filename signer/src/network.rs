@@ -312,7 +312,8 @@ fn net(name: &str, gvr: &str, genesis_time: u64, genesis: [u8; 4], schedule: Sch
 
 impl Network {
     /// Fork schedules from eth-clients/{hoodi,sepolia} metadata/config.yaml
-    /// and consensus-specs configs/mainnet.yaml (2026-11). Heze is scheduled
+    /// and consensus-specs configs/mainnet.yaml (2027-01: mainnet Gloas at epoch
+    /// 505600, 2027-01-26 14:40:23 UTC). Heze is scheduled
     /// on none of them; its version is consensus-specs' for mainnet and a
     /// placeholder elsewhere. Genesis times as served by the beacon API's
     /// /eth/v1/beacon/genesis.
@@ -331,7 +332,7 @@ impl Network {
                     ([0x04, 0, 0, 0], 269568),
                     ([0x05, 0, 0, 0], 364032),
                     ([0x06, 0, 0, 0], 411392),
-                    ([0x07, 0, 0, 0], FAR),
+                    ([0x07, 0, 0, 0], 505600),
                     ([0x08, 0, 0, 0], FAR),
                 ],
             ),
@@ -435,6 +436,9 @@ mod tests {
             assert_eq!(heze.name, ForkName::Heze);
             assert_eq!(heze.epoch, FAR_FUTURE_EPOCH, "{}", n.name);
         }
+        let mainnet: Network = "mainnet".parse().unwrap();
+        assert_eq!(mainnet.fork_at_epoch(505599).unwrap().name, ForkName::Fulu);
+        assert_eq!(mainnet.fork_at_epoch(505600).unwrap().name, ForkName::Gloas);
         let sepolia: Network = "sepolia".parse().unwrap();
         assert_eq!(sepolia.fork_at_epoch(353024).unwrap().name, ForkName::Gloas);
         assert_eq!(
