@@ -415,6 +415,11 @@ async fn keyless_vc_attests_with_four_signers() {
     // A single-call attestation is refused for a share.
     let (status, _) = post(&signers[0], &d.pubkey, &attestation(slot, 12, 0xbb)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // An oversized body is refused before it is parsed.
+    let mut big = reserve_body(slot, &[1]);
+    big["padding"] = Value::String("0".repeat(300 * 1024));
+    let (status, _) = post(&signers[0], &d.pubkey, &big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     // Phase 2 without phase 1 is refused.
     let (status, body) = post(
         &signers[3],

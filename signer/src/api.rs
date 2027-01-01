@@ -63,6 +63,10 @@ fn required_role(body: &SignBody) -> Role {
 /// which is ~20 MiB as JSON hex, plus the block access list. Heze's two
 /// registration request lists add at most ~0.6 MiB as JSON hex.
 const SIGN_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// A threshold share's requests are small (a typed attestation, ρ, a
+/// commitment proof and at most a few thousand quorums at 16 shares); the
+/// sign route's limit is sized for BLS blocks.
+const THRESHOLD_BODY_LIMIT: usize = 256 * 1024;
 
 pub fn router(state: Arc<AppState>) -> Router {
     let mut eth2 = Router::new()
@@ -204,6 +208,13 @@ async fn threshold_sign(
     if !keys.contains(&pubkey) {
         m.request("unknown", "not_found");
         return error(StatusCode::NOT_FOUND, "public key not found");
+    }
+    if body.len() > THRESHOLD_BODY_LIMIT {
+        m.request("unknown", "bad_request");
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("a threshold share's request body is at most {THRESHOLD_BODY_LIMIT} bytes"),
+        );
     }
     let req: leanxmss::Request = match serde_json::from_slice(&body) {
         Ok(r) => r,
