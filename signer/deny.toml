@@ -60,4 +60,9 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# Threshold leanXMSS (attestation shares): tlxmss and the leanVM crates it
+# builds on, each pinned to a commit in Cargo.toml.
+allow-git = [
+    "https://github.com/ObolNetwork/tlxmss",
+    "https://github.com/leanEthereum/leanVM",
+]

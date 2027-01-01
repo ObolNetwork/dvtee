@@ -6,6 +6,7 @@ pub mod auth;
 pub mod fuzz;
 pub mod import;
 pub mod keystore;
+pub mod leanxmss;
 pub mod lock;
 pub mod metrics;
 pub mod network;

@@ -95,6 +95,23 @@ pub struct Network {
     /// `SLOT_DURATION_MS` (or `SECONDS_PER_SLOT`). Assumed constant: no
     /// supported fork changes it.
     pub slot_duration_ms: u64,
+    /// Izar, the fork that brings leanXMSS validator keys, when a config.yaml
+    /// schedules it. Only threshold leanXMSS shares use it; BLS requests for
+    /// Izar are refused (see [`Izar`]).
+    pub izar: Option<Izar>,
+}
+
+/// What a threshold leanXMSS share needs from an Izar network. Izar is not a
+/// [`ForkName`]: this signer signs leanXMSS attestations in Izar and nothing
+/// else, so the BLS paths never learn its rules and refuse any request whose
+/// fork info names its version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Izar {
+    pub version: [u8; 4],
+    /// The fork epoch: the anchor of the keys' orbit-v0 leaf layout.
+    pub epoch: u64,
+    /// `DEPOSIT_CHAIN_ID`: a threshold keystore names the chain it is for.
+    pub chain_id: u32,
 }
 
 impl Network {
@@ -222,6 +239,29 @@ impl Network {
             };
             forks.push(fork);
         }
+        let chain_id = epoch("DEPOSIT_CHAIN_ID")?;
+        let izar = match (version("IZAR_FORK_VERSION")?, epoch("IZAR_FORK_EPOCH")?) {
+            (_, None | Some(FAR_FUTURE_EPOCH)) => None,
+            (None, Some(_)) => return Err("IZAR_FORK_VERSION missing".into()),
+            (Some(version), Some(epoch)) => {
+                let heze = forks[ForkName::Heze as usize].epoch;
+                if heze == FAR_FUTURE_EPOCH || epoch < heze {
+                    return Err(format!(
+                        "IZAR_FORK_EPOCH {epoch} must not be before HEZE_FORK_EPOCH"
+                    ));
+                }
+                let chain_id = chain_id.ok_or("an Izar network needs DEPOSIT_CHAIN_ID")?;
+                let chain_id = u32::try_from(chain_id)
+                    .ok()
+                    .filter(|c| (1..1 << 31).contains(c))
+                    .ok_or_else(|| format!("DEPOSIT_CHAIN_ID {chain_id} is outside 1..2^31"))?;
+                Some(Izar {
+                    version,
+                    epoch,
+                    chain_id,
+                })
+            }
+        };
         let name = kv
             .get("CONFIG_NAME")
             .cloned()
@@ -234,6 +274,7 @@ impl Network {
             forks,
             genesis_time: None,
             slot_duration_ms,
+            izar,
         };
         net.validate_schedule()?;
 
@@ -242,6 +283,7 @@ impl Network {
         for (k, v) in &kv {
             if let Some(fork) = k.strip_suffix("_FORK_EPOCH")
                 && ForkName::parse(fork).is_none()
+                && fork != "IZAR"
                 && v.parse::<u64>().is_ok_and(|e| e != FAR_FUTURE_EPOCH)
             {
                 return Err(format!("{k} schedules a fork this signer does not support"));
@@ -305,6 +347,7 @@ fn net(name: &str, gvr: &str, genesis_time: u64, genesis: [u8; 4], schedule: Sch
         forks,
         genesis_time: Some(genesis_time),
         slot_duration_ms: DEFAULT_SLOT_DURATION_MS,
+        izar: None,
     };
     n.validate_schedule().expect("static schedule");
     n
@@ -400,6 +443,7 @@ impl FromStr for Network {
                 forks: Vec::new(),
                 genesis_time: None,
                 slot_duration_ms: DEFAULT_SLOT_DURATION_MS,
+                izar: None,
             };
             let strip = |p: &str| p.trim_start_matches("0x").to_string();
             hex::decode_to_slice(strip(parts[2]), &mut n.genesis_fork_version)
@@ -525,6 +569,46 @@ BLOB_SCHEDULE:
         assert!(Network::from_config_yaml(&unknown_fork, [7; 32]).is_err());
         let out_of_order = KURTOSIS_LIKE.replace("FULU_FORK_EPOCH: 0", "FULU_FORK_EPOCH: 3");
         assert!(Network::from_config_yaml(&out_of_order, [7; 32]).is_err());
+    }
+
+    #[test]
+    fn izar_config() {
+        assert_eq!(
+            Network::from_config_yaml(KURTOSIS_LIKE, [7; 32])
+                .unwrap()
+                .izar,
+            None
+        );
+        let izar = format!(
+            "{KURTOSIS_LIKE}IZAR_FORK_VERSION: 0xa0000038\nIZAR_FORK_EPOCH: 6\nDEPOSIT_CHAIN_ID: 3151908\n"
+        );
+        let n = Network::from_config_yaml(&izar, [7; 32]).unwrap();
+        assert_eq!(
+            n.izar,
+            Some(Izar {
+                version: [0xa0, 0, 0, 0x38],
+                epoch: 6,
+                chain_id: 3151908
+            })
+        );
+        // The BLS schedule does not learn Izar.
+        assert_eq!(n.fork_at_epoch(7).unwrap().name, ForkName::Heze);
+        // Unscheduled Izar is no Izar.
+        let far = izar.replace(
+            "IZAR_FORK_EPOCH: 6",
+            "IZAR_FORK_EPOCH: 18446744073709551615",
+        );
+        assert_eq!(Network::from_config_yaml(&far, [7; 32]).unwrap().izar, None);
+        // Izar before Heze, without a version or without a chain id, is refused.
+        for bad in [
+            izar.replace("IZAR_FORK_EPOCH: 6", "IZAR_FORK_EPOCH: 3"),
+            izar.replace("IZAR_FORK_VERSION: 0xa0000038\n", ""),
+            izar.replace("DEPOSIT_CHAIN_ID: 3151908\n", ""),
+            izar.replace("DEPOSIT_CHAIN_ID: 3151908", "DEPOSIT_CHAIN_ID: 0"),
+            izar.replace("DEPOSIT_CHAIN_ID: 3151908", "DEPOSIT_CHAIN_ID: 2147483648"),
+        ] {
+            assert!(Network::from_config_yaml(&bad, [7; 32]).is_err(), "{bad}");
+        }
     }
 
     #[test]

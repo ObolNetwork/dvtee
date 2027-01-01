@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::anti_rollback::TrustedClock;
 use crate::auth::{TokenRoles, Tokens};
 use crate::keystore::SecretKey;
+use crate::leanxmss::{self, ThresholdKeys};
 use crate::metrics::Metrics;
 use crate::network::Network;
 use crate::pins::Pins;
@@ -43,6 +44,9 @@ pub struct AppState {
     pub clock: Option<Arc<TrustedClock>>,
     /// Request counters and latency, served by `--metrics-listen`.
     pub metrics: Arc<Metrics>,
+    /// Threshold leanXMSS shares, if any (attestations only). Requires
+    /// `clock`.
+    pub threshold: Option<Arc<ThresholdKeys>>,
 }
 
 /// The role a request needs.
@@ -59,6 +63,10 @@ fn required_role(body: &SignBody) -> Role {
 /// which is ~20 MiB as JSON hex, plus the block access list. Heze's two
 /// registration request lists add at most ~0.6 MiB as JSON hex.
 const SIGN_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// A threshold share's requests are small (a typed attestation, ρ, a
+/// commitment proof and at most a few thousand quorums at 16 shares); the
+/// sign route's limit is sized for BLS blocks.
+const THRESHOLD_BODY_LIMIT: usize = 256 * 1024;
 
 pub fn router(state: Arc<AppState>) -> Router {
     let mut eth2 = Router::new()
@@ -111,13 +119,148 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({"error": msg.into()}))).into_response()
 }
 
-async fn public_keys(State(st): State<Arc<AppState>>) -> Json<Vec<String>> {
-    Json(
-        st.keys
-            .keys()
-            .map(|k| format!("0x{}", hex::encode(k)))
-            .collect(),
-    )
+#[derive(Deserialize)]
+struct PublicKeysQuery {
+    scheme: Option<String>,
+}
+
+/// BLS keys without `scheme`; the group keys of the threshold shares with
+/// `scheme=leanxmss-threshold-prawns-v0`.
+async fn public_keys(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<PublicKeysQuery>,
+) -> Response {
+    match q.scheme.as_deref() {
+        None => Json(
+            st.keys
+                .keys()
+                .map(|k| format!("0x{}", hex::encode(k)))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        // Whole leanXMSS keys: a known scheme this signer holds none of.
+        Some("leanxmss") => Json(Vec::<String>::new()).into_response(),
+        Some(leanxmss::SCHEME) => Json(
+            st.threshold
+                .as_ref()
+                .map(|t| t.public_keys())
+                .unwrap_or_default(),
+        )
+        .into_response(),
+        Some(other) => error(StatusCode::BAD_REQUEST, format!("unknown scheme {other:?}")),
+    }
+}
+
+fn parse_group_key(s: &str) -> Option<leanxmss::GroupKey> {
+    hex::decode(s.strip_prefix("0x").unwrap_or(s))
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+fn threshold_error(e: &leanxmss::Error) -> Response {
+    let status = match e.status {
+        leanxmss::Status::BadRequest => StatusCode::BAD_REQUEST,
+        leanxmss::Status::Forbidden => StatusCode::FORBIDDEN,
+        leanxmss::Status::Precondition => StatusCode::PRECONDITION_FAILED,
+        leanxmss::Status::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        leanxmss::Status::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    // The remote signing API's error body: `message`, and a free-form `code`.
+    let mut body = json!({"message": e.message});
+    if let Some(code) = e.code {
+        body["code"] = json!(code);
+    }
+    let mut resp = (status, Json(body)).into_response();
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    }
+    resp
+}
+
+fn result_label(status: leanxmss::Status) -> &'static str {
+    match status {
+        leanxmss::Status::BadRequest => "bad_request",
+        leanxmss::Status::Forbidden => "forbidden",
+        leanxmss::Status::Precondition => "refused",
+        leanxmss::Status::Unavailable => "unavailable",
+        leanxmss::Status::Internal => "error",
+    }
+}
+
+/// A request for a threshold leanXMSS share: the two phases of the threshold
+/// extension, and nothing else.
+async fn threshold_sign(
+    st: Arc<AppState>,
+    pubkey: leanxmss::GroupKey,
+    identifier: String,
+    client: Option<Extension<ClientFingerprint>>,
+    token: Option<Extension<TokenRoles>>,
+    body: Bytes,
+) -> Response {
+    let started = std::time::Instant::now();
+    let m = &st.metrics;
+    let (Some(keys), Some(clock)) = (st.threshold.clone(), st.clock.clone()) else {
+        m.request("unknown", "not_found");
+        return error(StatusCode::NOT_FOUND, "public key not found");
+    };
+    if !keys.contains(&pubkey) {
+        m.request("unknown", "not_found");
+        return error(StatusCode::NOT_FOUND, "public key not found");
+    }
+    if body.len() > THRESHOLD_BODY_LIMIT {
+        m.request("unknown", "bad_request");
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("a threshold share's request body is at most {THRESHOLD_BODY_LIMIT} bytes"),
+        );
+    }
+    let req: leanxmss::Request = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = format!(
+                "invalid request body (a threshold share signs only PQ_THRESHOLD_RESERVE and PQ_THRESHOLD_SIGN): {e}"
+            );
+            tracing::warn!(pubkey = %identifier, error = %msg, "rejected sign request");
+            m.request("unknown", "bad_request");
+            return error(StatusCode::BAD_REQUEST, msg);
+        }
+    };
+    let kind = req.kind();
+    if let Some(credential) = denied(&st, client, token, Role::Duties) {
+        let msg = format!("{credential} lacks the \"duties\" role for this request");
+        tracing::warn!(pubkey = %identifier, error = %msg, "rejected sign request");
+        m.request(kind, "forbidden");
+        return error(StatusCode::FORBIDDEN, msg);
+    }
+    let st2 = st.clone();
+    let result = tokio::task::spawn_blocking(move || match &req {
+        leanxmss::Request::Reserve { reserve } => keys
+            .reserve(&pubkey, reserve, &clock)
+            .map(|r| serde_json::to_value(r).expect("serialize")),
+        leanxmss::Request::Sign { threshold_sign } => keys
+            .sign(&pubkey, threshold_sign, &st2.network, &st2.policy, &clock)
+            .map(|r| serde_json::to_value(r).expect("serialize")),
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => {
+            m.signed(kind, started.elapsed());
+            tracing::debug!(pubkey = %identifier, kind, "signed");
+            Json(v).into_response()
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(pubkey = %identifier, kind, code = ?e.code, error = %e, "refused to sign");
+            m.request(kind, result_label(e.status));
+            threshold_error(&e)
+        }
+        Err(e) => {
+            tracing::error!(pubkey = %identifier, kind, error = %e, "threshold signing failed");
+            m.request(kind, "error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        }
+    }
 }
 
 fn parse_pubkey(s: &str) -> Option<[u8; 48]> {
@@ -244,6 +387,9 @@ async fn sign(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Some(pubkey) = parse_group_key(&identifier) {
+        return threshold_sign(st, pubkey, identifier, client, token, body).await;
+    }
     let started = std::time::Instant::now();
     let m = &st.metrics;
     let Some(pubkey) = parse_pubkey(&identifier) else {
@@ -268,6 +414,21 @@ async fn sign(
         }
     };
     let kind = req.body.type_name();
+
+    // This signer doesn't know Izar's BLS rules.
+    if let Some(izar) = st.network.izar
+        && req
+            .body
+            .fork_info()
+            .is_some_and(|f| f.fork.current_version.0 == izar.version)
+    {
+        tracing::warn!(pubkey = %identifier, "rejected an Izar BLS request");
+        m.request(kind, "forbidden");
+        return error(
+            StatusCode::FORBIDDEN,
+            "this signer signs no BLS requests from Izar on",
+        );
+    }
 
     // Every configured credential must grant the request's role.
     let role = required_role(&req.body);

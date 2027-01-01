@@ -191,6 +191,14 @@ The network's fork schedule decides what a request may claim:
 
 Rejected requests (4xx) are logged at `warn` with the reason. Request bodies are not logged.
 
+### Threshold leanXMSS shares (experimental)
+
+Shares of threshold leanXMSS keys (`leanxmss-threshold-prawns-v0`) sign Izar attestations in two phases,
+`PQ_THRESHOLD_RESERVE` and `PQ_THRESHOLD_SIGN`, the optional threshold extension of the remote signing API.
+`publicKeys?scheme=leanxmss-threshold-prawns-v0` lists their group keys. They need a `config.yaml` network that
+schedules Izar and trusted time (`--anti-rollback=true`). See
+[`docs/leanxmss-threshold.md`](../docs/leanxmss-threshold.md).
+
 ## Validator clients
 
 Tested on a Kurtosis devnet (Electra and Fulu at genesis, 32-slot epochs) with each client signing
