@@ -133,7 +133,12 @@ impl KnownRoles {
 #[derive(Clone, Copy, Debug)]
 pub struct ClientFingerprint(pub Option<[u8; 32]>);
 
-fn provider() -> Arc<CryptoProvider> {
+/// The ring crypto provider, for every TLS config in the signer and its tools
+/// (signing and public listeners, NTS-KE, the load tester and CLI clients). rustls 0.23.48 deprecates it because ring has no
+/// post-quantum key exchange; the listeners and NTS-KE keep their behaviour
+/// until a post-quantum provider (aws-lc-rs) is chosen for the guest image.
+#[allow(deprecated)]
+pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
