@@ -814,7 +814,7 @@ fn verify_evidence(args: &VerifyArgs) -> anyhow::Result<()> {
     let expected = args
         .expected_measurement
         .as_deref()
-        .map(&unhex)
+        .map(unhex)
         .transpose()?;
     let lock_hash: Option<[u8; 32]> = match ev["cluster_lock_hash"].as_str() {
         Some(h) => Some(
