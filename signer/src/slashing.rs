@@ -75,7 +75,11 @@ struct Metadata {
 pub struct SlashingDb {
     dir: PathBuf,
     gvr: Root,
-    locks: Mutex<HashMap<[u8; 48], Arc<Mutex<()>>>>,
+    /// 48 for BLS keys, 40 for leanXMSS group keys (a separate database).
+    key_len: usize,
+    /// "5" (EIP-3076) for BLS keys, "6" (EIP-8559) for leanXMSS keys.
+    format_version: &'static str,
+    locks: Mutex<HashMap<Vec<u8>, Arc<Mutex<()>>>>,
 }
 
 fn hex0x(b: &[u8]) -> String {
@@ -100,6 +104,21 @@ fn write_durable(path: &Path, data: &[u8]) -> std::io::Result<()> {
 impl SlashingDb {
     /// Opens (or creates) the database, pinning it to one network.
     pub fn open(dir: &Path, gvr: Root) -> Result<Self, SlashingError> {
+        Self::open_keys(dir, gvr, 48, "5")
+    }
+
+    /// The database of leanXMSS group keys (40 bytes), in its own directory:
+    /// the same watermarks, imported from and exported as EIP-8559 files.
+    pub fn open_leanxmss(dir: &Path, gvr: Root) -> Result<Self, SlashingError> {
+        Self::open_keys(dir, gvr, 40, "6")
+    }
+
+    fn open_keys(
+        dir: &Path,
+        gvr: Root,
+        key_len: usize,
+        format_version: &'static str,
+    ) -> Result<Self, SlashingError> {
         fs::create_dir_all(dir)?;
         let meta_path = dir.join("metadata.json");
         if meta_path.exists() {
@@ -124,24 +143,26 @@ impl SlashingDb {
         Ok(Self {
             dir: dir.to_path_buf(),
             gvr,
+            key_len,
+            format_version,
             locks: Mutex::default(),
         })
     }
 
-    fn path(&self, pubkey: &[u8; 48]) -> PathBuf {
+    fn path(&self, pubkey: &[u8]) -> PathBuf {
         self.dir.join(format!("{}.json", hex::encode(pubkey)))
     }
 
-    fn lock(&self, pubkey: &[u8; 48]) -> Arc<Mutex<()>> {
+    fn lock(&self, pubkey: &[u8]) -> Arc<Mutex<()>> {
         self.locks
             .lock()
             .expect("lock poisoned")
-            .entry(*pubkey)
+            .entry(pubkey.to_vec())
             .or_default()
             .clone()
     }
 
-    fn load(&self, pubkey: &[u8; 48]) -> Result<Record, SlashingError> {
+    fn load(&self, pubkey: &[u8]) -> Result<Record, SlashingError> {
         match fs::read(self.path(pubkey)) {
             Ok(b) => {
                 serde_json::from_slice(&b).map_err(|e| SlashingError::Db(format!("record: {e}")))
@@ -151,7 +172,7 @@ impl SlashingDb {
         }
     }
 
-    fn store(&self, pubkey: &[u8; 48], rec: &Record) -> Result<(), SlashingError> {
+    fn store(&self, pubkey: &[u8], rec: &Record) -> Result<(), SlashingError> {
         write_durable(
             &self.path(pubkey),
             &serde_json::to_vec_pretty(rec).expect("serialize"),
@@ -163,10 +184,17 @@ impl SlashingDb {
     /// Returns `Ok` only if it is safe to sign `root`.
     pub fn check_and_record(
         &self,
-        pubkey: &[u8; 48],
+        pubkey: &[u8],
         check: SlashingCheck,
         root: &Root,
     ) -> Result<(), SlashingError> {
+        if pubkey.len() != self.key_len {
+            return Err(SlashingError::Db(format!(
+                "a {}-byte key in a database of {}-byte keys",
+                pubkey.len(),
+                self.key_len
+            )));
+        }
         let lock = self.lock(pubkey);
         let _guard = lock.lock().expect("lock poisoned");
 
@@ -252,7 +280,7 @@ impl SlashingDb {
     pub fn import(&self, json: &[u8]) -> Result<usize, SlashingError> {
         let ic: Interchange = serde_json::from_slice(json)
             .map_err(|e| SlashingError::Db(format!("interchange: {e}")))?;
-        if ic.metadata.interchange_format_version != "5" {
+        if ic.metadata.interchange_format_version != self.format_version {
             return Err(SlashingError::Db(format!(
                 "unsupported interchange version {}",
                 ic.metadata.interchange_format_version
@@ -265,9 +293,9 @@ impl SlashingDb {
         }
 
         for entry in &ic.data {
-            let pubkey: [u8; 48] = hex::decode(entry.pubkey.trim_start_matches("0x"))
+            let pubkey: Vec<u8> = hex::decode(entry.pubkey.trim_start_matches("0x"))
                 .ok()
-                .and_then(|v| v.try_into().ok())
+                .filter(|v| v.len() == self.key_len)
                 .ok_or_else(|| SlashingError::Db(format!("bad pubkey {}", entry.pubkey)))?;
 
             let lock = self.lock(&pubkey);
@@ -326,7 +354,7 @@ impl SlashingDb {
             .map(|e| e.path())
             .filter(|p| {
                 p.extension().is_some_and(|e| e == "json")
-                    && p.file_stem().is_some_and(|s| s.len() == 96)
+                    && p.file_stem().is_some_and(|s| s.len() == 2 * self.key_len)
             })
             .collect();
         paths.sort();
@@ -365,7 +393,7 @@ impl SlashingDb {
 
         Ok(serde_json::json!({
             "metadata": {
-                "interchange_format_version": "5",
+                "interchange_format_version": self.format_version,
                 "genesis_validators_root": hex0x(&self.gvr),
             },
             "data": data,
@@ -427,6 +455,47 @@ mod tests {
 
     fn att(source: u64, target: u64) -> SlashingCheck {
         SlashingCheck::Attestation { source, target }
+    }
+
+    #[test]
+    fn leanxmss_database_keeps_40_byte_keys_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SlashingDb::open_leanxmss(dir.path(), [1u8; 32]).unwrap();
+        let pk = [9u8; 40];
+        db.check_and_record(&pk, att(1, 2), &[1; 32]).unwrap();
+        db.check_and_record(&pk, att(1, 2), &[1; 32]).unwrap();
+        assert!(matches!(
+            db.check_and_record(&pk, att(1, 2), &[2; 32]),
+            Err(SlashingError::Violation(_))
+        ));
+        // A BLS key is refused here, and a leanXMSS key in the BLS database.
+        assert!(matches!(
+            db.check_and_record(&PK, att(1, 3), &[1; 32]),
+            Err(SlashingError::Db(_))
+        ));
+        let (_bls_dir, bls) = super::tests::db();
+        assert!(matches!(
+            bls.check_and_record(&pk, att(1, 3), &[1; 32]),
+            Err(SlashingError::Db(_))
+        ));
+        let export = db.export().unwrap();
+        assert_eq!(export["metadata"]["interchange_format_version"], "6");
+        assert_eq!(
+            export["data"][0]["pubkey"],
+            format!("0x{}", hex::encode(pk))
+        );
+        // An EIP-8559 file raises the watermark of a fresh database; a
+        // version-5 file is refused.
+        let other = tempfile::tempdir().unwrap();
+        let fresh = SlashingDb::open_leanxmss(other.path(), [1u8; 32]).unwrap();
+        assert_eq!(fresh.import(export.to_string().as_bytes()).unwrap(), 1);
+        assert!(matches!(
+            fresh.check_and_record(&pk, att(1, 2), &[3; 32]),
+            Err(SlashingError::Violation(_))
+        ));
+        let mut v5 = export.clone();
+        v5["metadata"]["interchange_format_version"] = "5".into();
+        assert!(fresh.import(v5.to_string().as_bytes()).is_err());
     }
 
     #[test]
