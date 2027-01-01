@@ -400,6 +400,7 @@ fn app_with_clock(
         tokens: None,
         clock,
         metrics: Default::default(),
+        threshold: None,
     };
     router(Arc::new(state))
 }
@@ -634,6 +635,7 @@ async fn client_roles() {
         tokens: None,
         clock: None,
         metrics: Default::default(),
+        threshold: None,
     };
     let metrics = state.metrics.clone();
     let app = router(Arc::new(state));
@@ -709,6 +711,7 @@ async fn auth_tokens() {
         tokens: Some(Tokens::load(&file).unwrap()),
         clock: None,
         metrics: Default::default(),
+        threshold: None,
     };
     let app = router(Arc::new(state));
 
@@ -895,6 +898,7 @@ async fn proposer_config_endpoint() {
         tokens: Some(dvtee::auth::Tokens::load(&tokens_path).unwrap()),
         clock: None,
         metrics: Default::default(),
+        threshold: None,
     };
     let metrics = state.metrics.clone();
     let app = router(Arc::new(state));

@@ -239,7 +239,8 @@ impl SecretKey {
 }
 
 /// Loads every `*.json` keystore in `dir` using the password in the sibling
-/// `*.txt` file (the layout `charon dkg` writes to `validator_keys/`).
+/// `*.txt` file (the layout `charon dkg` writes to `validator_keys/`),
+/// skipping threshold leanXMSS keystores.
 pub fn load_dir(dir: &Path) -> anyhow::Result<BTreeMap<[u8; 48], SecretKey>> {
     let mut keys = BTreeMap::new();
     let mut entries: Vec<_> = std::fs::read_dir(dir)?
@@ -250,12 +251,16 @@ pub fn load_dir(dir: &Path) -> anyhow::Result<BTreeMap<[u8; 48], SecretKey>> {
     entries.sort();
 
     for path in entries {
+        let json = std::fs::read_to_string(&path)?;
+        // Threshold leanXMSS shares share the directory; `leanxmss` loads them.
+        if crate::leanxmss::is_threshold_keystore(&json) {
+            continue;
+        }
         let pw_path = path.with_extension("txt");
         let password = Zeroizing::new(
             std::fs::read_to_string(&pw_path)
                 .map_err(|e| anyhow::anyhow!("reading password {}: {e}", pw_path.display()))?,
         );
-        let json = std::fs::read_to_string(&path)?;
         let sk = decrypt(&json, password.trim_end_matches(['\n', '\r']))
             .map_err(|e| anyhow::anyhow!("keystore {}: {e}", path.display()))?;
         tracing::info!(pubkey = %format!("0x{}", hex::encode(sk.public_key())), path = %path.display(), "loaded key");

@@ -47,6 +47,8 @@ webpki-roots = "=1.0.12"
 # Parsing the AMD certificates (ARK, ASK, VCEK) for verify-evidence.
 x509-cert = { version = "=0.3.2", default-features = false }
 zeroize = "=1.9.2"
+# Threshold leanXMSS shares (attestations only): round 1, round 2 and the leaf records.
+tlxmss = { version = "0.1.0", git = "https://github.com/ObolNetwork/tlxmss", rev = "ae927a8c14f635202ece2dc28daf7df8968d3c5a", default-features = false }
 
 # Load test client (`--features load-test`). Already in the lock file through
 # axum and axum-server, except hyper's client-side `want` and `try-lock`.
@@ -84,6 +86,8 @@ http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "test-util"] }
 tower = "0.5.3"
+# The threshold leanXMSS end-to-end test deals a key and verifies the combined signature.
+lean_xmss = { version = "0.1.0", git = "https://github.com/leanEthereum/leanVM", rev = "5693a0f899bf77f02e59c567e88c8ac22302555a" }
 
 # Keystore KDFs and BLS are painfully slow unoptimized; keep tests fast.
 [profile.dev.package]
@@ -92,6 +96,9 @@ pbkdf2 = { opt-level = 3 }
 sha2 = { opt-level = 3 }
 blst = { opt-level = 3 }
 salsa20 = { opt-level = 3 }
+tlxmss = { opt-level = 3 }
+lean_xmss = { opt-level = 3 }
+keccak256 = { opt-level = 3 }
 
 [profile.release]
 lto = true

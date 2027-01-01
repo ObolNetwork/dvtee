@@ -226,6 +226,29 @@ pub enum SignBody {
 }
 
 impl SignBody {
+    /// The request's `fork_info`, for the types that carry one.
+    pub fn fork_info(&self) -> Option<&ForkInfo> {
+        match self {
+            SignBody::Attestation { fork_info, .. }
+            | SignBody::BlockV2 { fork_info, .. }
+            | SignBody::RandaoReveal { fork_info, .. }
+            | SignBody::AggregationSlot { fork_info, .. }
+            | SignBody::AggregateAndProof { fork_info, .. }
+            | SignBody::AggregateAndProofV2 { fork_info, .. }
+            | SignBody::SyncCommitteeMessage { fork_info, .. }
+            | SignBody::SyncCommitteeSelectionProof { fork_info, .. }
+            | SignBody::SyncCommitteeContributionAndProof { fork_info, .. }
+            | SignBody::VoluntaryExit { fork_info, .. }
+            | SignBody::PayloadAttestationMessage { fork_info, .. }
+            | SignBody::ProposerPreferences { fork_info, .. }
+            | SignBody::ExecutionPayloadEnvelope { fork_info, .. } => Some(fork_info),
+            SignBody::ValidatorRegistration { .. }
+            | SignBody::Deposit { .. }
+            | SignBody::ExecutionPayloadBid {}
+            | SignBody::BuilderRequestAuth { .. } => None,
+        }
+    }
+
     /// The request's `type`, lowercased, for metrics labels.
     pub fn type_name(&self) -> &'static str {
         match self {

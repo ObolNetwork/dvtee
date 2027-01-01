@@ -286,6 +286,10 @@ struct ServeArgs {
     /// EIP-3076 interchange file to import before serving.
     #[arg(long, env = "DVTEE_SLASHING_PROTECTION_IMPORT")]
     slashing_protection_import: Option<PathBuf>,
+    /// EIP-8559 file (leaf records and watermarks of threshold leanXMSS
+    /// shares) to import before serving: a union, nothing reopens.
+    #[arg(long, env = "DVTEE_LEANXMSS_INTERCHANGE_IMPORT")]
+    leanxmss_interchange_import: Option<PathBuf>,
     #[arg(long, env = "DVTEE_LOG_JSON")]
     log_json: bool,
     #[command(flatten)]
@@ -368,7 +372,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     let pending = dvtee::import::startup(&args.data_dir, &args.keystores_dir)?;
     let keys = dvtee::import::load_keys(&args.keystores_dir)?;
-    if pending == dvtee::import::Startup::Pending || (keys.is_empty() && args.keymanager_import) {
+    let threshold = if pending == dvtee::import::Startup::Pending {
+        None
+    } else {
+        dvtee::leanxmss::ThresholdKeys::load(&args.keystores_dir, &args.data_dir, &network)?
+    };
+    if pending == dvtee::import::Startup::Pending
+        || (keys.is_empty() && threshold.is_none() && args.keymanager_import)
+    {
         anyhow::ensure!(
             args.keymanager_import,
             "a key import is pending in {} but --keymanager-import is off",
@@ -391,8 +402,21 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )
         .await;
     }
-    if keys.is_empty() {
+    if keys.is_empty() && threshold.is_none() {
         bail!("no keystores found in {}", args.keystores_dir.display());
+    }
+    if let Some(t) = &threshold {
+        if clock.is_none() {
+            bail!(
+                "threshold leanXMSS shares need trusted time: turn on --anti-rollback (and pass --genesis-time for a config.yaml network)"
+            );
+        }
+        if let Some(path) = &args.leanxmss_interchange_import {
+            let n = t.import_interchange(&std::fs::read_to_string(path)?)?;
+            tracing::info!(keys = n, path = %path.display(), "imported EIP-8559 leaf records");
+        }
+    } else if args.leanxmss_interchange_import.is_some() {
+        bail!("--leanxmss-interchange-import needs threshold leanXMSS keystores");
     }
 
     let key_list: Vec<[u8; 48]> = keys.keys().copied().collect();
@@ -479,6 +503,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         tokens,
         clock,
         metrics: metrics.clone(),
+        threshold: threshold.map(Arc::new),
     });
     metrics.set_keys(state.keys.len());
     let app = api::router(state.clone()).layer(tower_http::trace::TraceLayer::new_for_http());
@@ -630,6 +655,7 @@ async fn serve_import(
         tokens: None,
         clock,
         metrics: Default::default(),
+        threshold: None,
     });
     let app = api::public_router(state)
         .merge(dvtee::import::router(import.clone()))

@@ -80,6 +80,9 @@ image upgrades instead of trusting any single enclave.
   * payload attestations, proposer preferences and self-built payload envelopes;
   * Heze (consensus-specs v1.7.0-beta.6), checked against hegota-devnet-0 blocks.
 * **EIP-3076 slashing protection,** checked against the interchange test suite, with import and export.
+* **Threshold leanXMSS attestations (experimental).** Shares of post-quantum threshold keys sign Izar
+  attestations through the two-phase threshold extension of the remote signing API. Leaf records reopen only
+  from a trusted-time fence. See [`docs/leanxmss-threshold.md`](docs/leanxmss-threshold.md).
 * **Pinned to the cluster lock.** The signer pins the charon lock on first start and checks its hashes and
   aggregate signature. After that it refuses any other lock, and any fee recipient the lock didn't agree.
 * **Client roles.** mTLS client certificates and tokens carry `duties`, `exit` or `deposit` roles, so the
