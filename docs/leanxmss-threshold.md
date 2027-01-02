@@ -25,7 +25,9 @@ deposits, exits) are not.
   anchor of the keys' leaf layout) and `DEPOSIT_CHAIN_ID`. Izar is not added to the BLS fork schedule. A BLS request
   whose `fork_info` names Izar's version is refused with 403, as this signer doesn't know Izar's BLS rules.
 - **Trusted time.** Required: start with `--anti-rollback=true` (and `--genesis-time` for a `config.yaml`). The signer
-  refuses to start threshold shares without it.
+  refuses to start threshold shares without it. The genesis time must be pinned, not left to the host: it feeds the
+  floor and the genesis exception below. In the guest image it is provisioned onto the sealed disk
+  (`config/genesis-time`) with the rest of the settings.
 - **State.** Leaf records, reservations and slashing protection go in `--data-dir/leanxmss/`.
   - `<group key>/records/` holds the tlxmss leaf records.
   - `<group key>/reservations.json` holds the leaf-to-slot bindings.
@@ -124,6 +126,23 @@ Every start recovers:
 - **The one-off leaves** stay closed.
 
 A routine restart costs the epochs up to C + 2.
+
+**The source rule.** After a start in epoch C the signer refuses attestations whose source is below C + 1 (the floor
+minus one), until the chain justifies that epoch. An earlier run signed nothing at or above the floor, so this rules
+out a new vote surrounding an old one after a rollback. On a finalizing chain it costs nothing extra.
+
+**The genesis exception.** If the run's first trusted-time reading is in epoch 0 or 1 (the signer started before
+genesis or in its first two epochs), the source rule is waived for that whole run. An earlier run could only have
+signed targets above its own floor, at least epoch 3, and at most the horizon of a reading before this one, at most
+epoch 2, so no earlier run signed anything on this network. There is no old vote to surround. The target floor and
+the horizon still apply, and the decision comes from that first reading only: a later restart, or a data directory
+restored from genesis time, gets the rule back. Without it, a signer that starts before genesis refuses source epoch
+0 until the chain first justifies, and a devnet that needs the signer's stake to justify never does. The metric
+`dvtee_anti_rollback_genesis_exception` shows the decision.
+
+**Never restart signers during prolonged non-finality.** The justified checkpoint then lags, and a restarted signer
+sits out until justification catches up past its floor. If restarted signers hold more than a third of the core's
+stake, that wait doesn't end until the inactivity leak resolves it.
 
 ## A keyless validator client
 
