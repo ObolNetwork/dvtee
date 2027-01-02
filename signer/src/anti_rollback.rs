@@ -32,6 +32,11 @@
 //!   last slot, attestations with target <= floor, and attestations with
 //!   source < floor - 1.
 //!
+//! - **Genesis exception.** If the run's first reading has
+//!   `epoch(latest) <= 1`, the source rule is waived for the whole run. The
+//!   target floor and the horizon still apply. Decided once, from that
+//!   reading alone; nothing on disk or in a request changes it.
+//!
 //! Why that is enough after any rollback: every block or attestation an
 //! earlier run signed has epoch <= its horizon <= epoch(latest) + k <
 //! floor, since the earlier run's readings came before this run's request.
@@ -41,6 +46,21 @@
 //! finalizing chain the source rule costs nothing extra; during
 //! non-finality after a restart it holds attestations back until finality
 //! catches up.
+//!
+//! Why the genesis exception is safe: an earlier run signed only targets
+//! above its own floor, `>= k + 2`, and (above) at most `epoch(latest) + k`
+//! of this run's first reading. With `epoch(latest) <= 1` both can't hold,
+//! so no earlier run signed anything on this network, and there is no old
+//! vote for a low source to surround. Within this run the slashing
+//! database records every signature before it is returned. It relies on
+//! trusted time and the network's genesis time, the same inputs as the
+//! floor, so a `config.yaml` network's genesis time must be pinned (on the
+//! sealed disk in a TEE deployment, see `image/`). It fixes the genesis
+//! deadlock: without it, a signer that starts before genesis refuses source
+//! epoch 0, and a chain that needs its stake to justify never does. A
+//! restart after epoch 1 gets no exception, so during prolonged
+//! non-finality a restarted signer still waits for justification to catch
+//! up: don't restart signers then.
 //!
 //! The argument uses no guest-clock time and no reading's age: an old
 //! reading only bounds signing to an epoch that is already in the past.
@@ -63,6 +83,10 @@ use crate::signing::SlashingCheck;
 
 /// Largest `k`. Each epoch of `k` adds an epoch of missed duties per restart.
 pub const MAX_K: u64 = 8;
+
+/// A run whose first reading has `epoch(latest)` at most this waives the
+/// source rule (the genesis exception, see the module doc).
+pub const GENESIS_EXCEPTION_EPOCH: u64 = 1;
 
 /// Readings with a larger radius are dropped: they say too little.
 pub const MAX_RADIUS: u32 = 30;
@@ -413,6 +437,8 @@ impl Refusal {
 
 struct State {
     floor: Option<u64>,
+    /// The genesis exception, fixed with the floor by the first reading.
+    genesis_exception: bool,
     earliest: u64,
     /// Guest monotonic time of the last reading.
     at: Duration,
@@ -450,6 +476,7 @@ impl TrustedClock {
             now: Box::new(now),
             state: Mutex::new(State {
                 floor: None,
+                genesis_exception: false,
                 earliest: 0,
                 at: Duration::ZERO,
             }),
@@ -469,13 +496,17 @@ impl TrustedClock {
         self.network.epoch_at_time(t).expect("checked in new")
     }
 
-    /// Records a quorum reading. The first one sets the floor; it never
-    /// changes afterwards. Returns the floor epoch.
+    /// Records a quorum reading. The first one sets the floor and decides
+    /// the genesis exception; neither changes afterwards. Returns the floor
+    /// epoch.
     pub fn update(&self, b: Bounds) -> u64 {
         let mut st = self.state.lock().expect("lock poisoned");
-        let floor = *st
-            .floor
-            .get_or_insert(self.epoch(b.latest).saturating_add(self.k + 1));
+        if st.floor.is_none() {
+            let latest = self.epoch(b.latest);
+            st.floor = Some(latest.saturating_add(self.k + 1));
+            st.genesis_exception = latest <= GENESIS_EXCEPTION_EPOCH;
+        }
+        let floor = st.floor.expect("set above");
         st.earliest = st.earliest.max(b.earliest);
         st.at = (self.now)();
         floor
@@ -483,6 +514,13 @@ impl TrustedClock {
 
     pub fn floor_epoch(&self) -> Option<u64> {
         self.state.lock().expect("lock poisoned").floor
+    }
+
+    /// Whether this run waives the source rule: its first reading was in
+    /// epoch 0 or 1. `None` until that reading.
+    pub fn genesis_exception(&self) -> Option<bool> {
+        let st = self.state.lock().expect("lock poisoned");
+        st.floor.map(|_| st.genesis_exception)
     }
 
     /// The epoch of the latest trusted reading, if it hasn't expired. For
@@ -531,6 +569,7 @@ impl TrustedClock {
             return Err(Refusal::Floor { what, epoch, floor });
         }
         if let SlashingCheck::Attestation { source, .. } = *check
+            && !st.genesis_exception
             && source < floor - 1
         {
             return Err(Refusal::Source {
@@ -575,6 +614,7 @@ pub fn spawn(
                         if first {
                             tracing::info!(
                                 floor_epoch = floor,
+                                genesis_exception = clock.genesis_exception().unwrap_or(false),
                                 agreeing = b.agreeing,
                                 earliest = b.earliest,
                                 latest = b.latest,
@@ -1072,6 +1112,44 @@ mod tests {
     }
 
     #[test]
+    fn genesis_exception_only_for_a_first_reading_by_epoch_1() {
+        let mut net = hoodi();
+        net.genesis_time = Some(10_000);
+        let at = |epoch: u64| Bounds {
+            earliest: 10_000 + epoch * 384,
+            latest: 10_000 + epoch * 384 + 6,
+            agreeing: 3,
+        };
+        let start = |first: u64| {
+            let c =
+                TrustedClock::new(&net, 1, Duration::from_secs(288), || Duration::ZERO).unwrap();
+            assert_eq!(c.genesis_exception(), None);
+            c.update(at(first));
+            c
+        };
+        // A run that starts in epoch 1 waives the source rule.
+        let c = start(1);
+        assert_eq!(c.genesis_exception(), Some(true));
+        c.update(at(3));
+        assert_eq!(c.check(&att(0, 4)), Ok(()));
+        // One that starts in epoch 2 doesn't: floor 4, so sources below 3
+        // are refused.
+        let c = start(2);
+        assert_eq!(c.genesis_exception(), Some(false));
+        c.update(at(4));
+        assert!(matches!(c.check(&att(0, 5)), Err(Refusal::Source { .. })));
+        assert!(matches!(c.check(&att(2, 5)), Err(Refusal::Source { .. })));
+        assert_eq!(c.check(&att(3, 5)), Ok(()));
+        // Later readings never change the decision, either way.
+        let c = start(0);
+        c.update(at(500));
+        assert_eq!(c.genesis_exception(), Some(true));
+        let c = start(7);
+        c.update(at(0));
+        assert_eq!(c.genesis_exception(), Some(false));
+    }
+
+    #[test]
     fn near_genesis() {
         // A devnet whose genesis is still ahead, or only just passed.
         let mut net = hoodi();
@@ -1088,14 +1166,20 @@ mod tests {
         assert!(c.check(&att(0, 0)).is_err());
         assert!(c.check(&block(0)).is_err());
         assert!(c.check(&att(0, 2)).is_err());
-        // Once epoch 2 is reached, epoch 3 is signable (source 1 = floor - 1).
+        // Started before genesis: the genesis exception waives the source
+        // rule, so once epoch 2 is reached epoch 3 is signable with source 0,
+        // the chain's justified checkpoint until it first justifies.
+        assert_eq!(c.genesis_exception(), Some(true));
         c.update(Bounds {
             earliest: 10_000 + 2 * 384,
             latest: 10_000 + 2 * 384 + 6,
             agreeing: 3,
         });
+        assert_eq!(c.check(&att(0, 3)), Ok(()));
         assert_eq!(c.check(&att(1, 3)), Ok(()));
         assert_eq!(c.check(&block(3 * 32)), Ok(()));
+        // The target floor still holds.
+        assert!(matches!(c.check(&att(0, 2)), Err(Refusal::Floor { .. })));
 
         let new =
             |n: &Network, k| TrustedClock::new(n, k, Duration::from_secs(1), || Duration::ZERO);
