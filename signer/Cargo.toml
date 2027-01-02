@@ -48,7 +48,7 @@ webpki-roots = "=1.0.12"
 x509-cert = { version = "=0.3.2", default-features = false }
 zeroize = "=1.9.2"
 # Threshold leanXMSS shares (attestations only): round 1, round 2 and the leaf records.
-tlxmss = { version = "0.1.0", git = "https://github.com/ObolNetwork/tlxmss", rev = "ae927a8c14f635202ece2dc28daf7df8968d3c5a", default-features = false }
+tlxmss = { version = "0.1.0", git = "https://github.com/ObolNetwork/tlxmss", rev = "456c564ed2b221b3eec32badf0b4889262869a18", default-features = false }
 
 # Load test client (`--features load-test`). Already in the lock file through
 # axum and axum-server, except hyper's client-side `want` and `try-lock`.

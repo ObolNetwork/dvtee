@@ -654,7 +654,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1460,7 +1460,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1805,7 +1805,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1885,7 +1885,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tlxmss"
 version = "0.1.0"
-source = "git+https://github.com/ObolNetwork/tlxmss?rev=ae927a8c14f635202ece2dc28daf7df8968d3c5a#ae927a8c14f635202ece2dc28daf7df8968d3c5a"
+source = "git+https://github.com/ObolNetwork/tlxmss?rev=456c564ed2b221b3eec32badf0b4889262869a18#456c564ed2b221b3eec32badf0b4889262869a18"
 dependencies = [
  "aes",
  "clap",
