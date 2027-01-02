@@ -185,7 +185,7 @@ run_provision() {
 tar_of() { local d=$1 o=$2; shift 2; tar --create --format=gnu --directory "$d" --file "$o" "$@"; }
 
 prov_env devnet
-check "make-provision-disk: devnet disk" "$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -c "$T/config.yaml" -g "$GVR" -s localhost,127.0.0.1 -l debug
+check "make-provision-disk: devnet disk" "$MKDISK" -o "$PSTATE/prov.img" -k "$KEYS" -c "$T/config.yaml" -g "$GVR" -G 1700000000 -s localhost,127.0.0.1 -l debug
 check "provision: devnet disk accepted" run_provision "$PSTATE/prov.img"
 check "provision: marker written" test -f "$PSTATE/data/provisioned"
 check "provision: keys copied 0600" test "$(stat -c %a "$PSTATE/data/validator_keys/keystore-0.json")" = 600
@@ -208,6 +208,7 @@ args=$(tr '\n' ' ' <"$PSTATE/serve-args" 2>/dev/null)
 check "start: tee platform" grep -q -- '--platform tee' <<<"$args"
 check "start: listeners" grep -q -- '--listen 0.0.0.0:9000 --public-listen 0.0.0.0:9001' <<<"$args"
 check "start: devnet network" grep -q -- "--network $PSTATE/data/config/config.yaml --genesis-validators-root $GVR" <<<"$args"
+check "start: pinned genesis time, anti-rollback on" grep -q -- "--genesis-time 1700000000 --anti-rollback true" <<<"$args"
 check "start: tls sans" grep -q -- '--tls-san localhost,127.0.0.1' <<<"$args"
 check "start: no DVTEE_* in the environment" fails grep -q '^DVTEE_' "$PSTATE/serve-env"
 check "start: debug log level" grep -qx 'RUST_LOG=dvtee=debug,tower_http=info' "$PSTATE/serve-env"
@@ -356,6 +357,10 @@ reject "an invalid network" "$T/net.tar"
 d=$T/h-gvr; good_tree "$d"; echo "$GVR" >"$d/config/genesis-validators-root"
 tar_of "$d" "$T/gvr.tar" validator_keys config
 reject "a genesis root with a preset network" "$T/gvr.tar"
+
+d=$T/h-gtime; good_tree "$d"; echo 1700000000 >"$d/config/genesis-time"
+tar_of "$d" "$T/gtime.tar" validator_keys config
+reject "a genesis time with a preset network" "$T/gtime.tar"
 
 d=$T/h-sans; good_tree "$d"; echo 'localhost --insecure-http' >"$d/config/tls-sans"
 tar_of "$d" "$T/sans.tar" validator_keys config

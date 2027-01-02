@@ -14,6 +14,8 @@
 #   config/network                  mainnet | hoodi | sepolia | config.yaml
 #   config/config.yaml              with network = config.yaml
 #   config/genesis-validators-root  with network = config.yaml
+#   config/genesis-time             optional, with network = config.yaml: Unix seconds;
+#                                   pins the genesis time and turns anti-rollback on
 #   config/tls-sans                 optional, e.g. localhost,127.0.0.1
 #   config/knownClients.txt         optional, pinned client certificates and roles
 #   config/cluster-lock.json        optional, the charon lock to pin (--cluster-lock)

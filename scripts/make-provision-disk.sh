@@ -8,7 +8,7 @@
 #
 #   scripts/make-provision-disk.sh -o prov.img -k validator_keys/ -n hoodi
 #   scripts/make-provision-disk.sh -o prov.img -k validator_keys/ \
-#       -c config.yaml -g 0x<genesis validators root> [-s localhost,127.0.0.1] \
+#       -c config.yaml -g 0x<genesis validators root> [-G genesis-time] [-s localhost,127.0.0.1] \
 #       [-K knownClients.txt] [-L cluster-lock.json] [-T tokens.txt] [-l debug]
 #       [-R roughtime-servers.txt] [-N nts-servers.txt] [-Q quorum] [-M] [-P proposer-config.json] [-F]
 #   scripts/make-provision-disk.sh -o prov.img -I -n hoodi -T tokens.txt [-s ...] [-K ...]
@@ -18,6 +18,8 @@
 # host:port per line (1 to 16), or `none`; -Q: how many time servers,
 # Roughtime and NTS together, must agree. Operators in one cluster should not
 # all use the same lists (see signer/README.md).
+# -G: with -c, the devnet's genesis time (Unix seconds). It is pinned on the
+# sealed disk and turns anti-rollback on, which threshold leanXMSS shares need.
 # -M: serve metrics on the guest's port 9002 (launch-snp-guest.sh --metrics-addr).
 # -F: let a pinned proposer config's fee recipients replace the lock's (off by
 # default: then a threshold-signed config pins gas limit and builders only).
@@ -33,9 +35,9 @@ set -euo pipefail
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" >&2; exit 2; }
 
-out='' keys='' import='' net='' cfg='' gvr='' sans='' known='' lock='' tokens='' level=''
+out='' keys='' import='' net='' cfg='' gvr='' gtime='' sans='' known='' lock='' tokens='' level=''
 rservers='' nservers='' rquorum='' metrics='' pconfig='' pfees=''
-while getopts o:k:In:c:g:s:K:L:T:l:R:N:Q:MP:Fh opt; do
+while getopts o:k:In:c:g:G:s:K:L:T:l:R:N:Q:MP:Fh opt; do
 	case $opt in
 	o) out=$OPTARG ;;
 	k) keys=$OPTARG ;;
@@ -43,6 +45,7 @@ while getopts o:k:In:c:g:s:K:L:T:l:R:N:Q:MP:Fh opt; do
 	n) net=$OPTARG ;;
 	c) cfg=$OPTARG ;;
 	g) gvr=$OPTARG ;;
+	G) gtime=$OPTARG ;;
 	s) sans=$OPTARG ;;
 	K) known=$OPTARG ;;
 	L) lock=$OPTARG ;;
@@ -66,8 +69,9 @@ if [[ -n $cfg ]]; then
 	[[ -z $net && -f $cfg && $gvr =~ ^0x[0-9a-fA-F]{64}$ ]] || { echo "-c needs -g 0x<64 hex> and no -n" >&2; exit 2; }
 	net=config.yaml
 else
-	[[ $net =~ ^(mainnet|hoodi|sepolia)$ && -z $gvr ]] || { echo "-n must be mainnet, hoodi or sepolia (or use -c and -g)" >&2; exit 2; }
+	[[ $net =~ ^(mainnet|hoodi|sepolia)$ && -z $gvr && -z $gtime ]] || { echo "-n must be mainnet, hoodi or sepolia (or use -c and -g)" >&2; exit 2; }
 fi
+[[ -z $gtime || $gtime =~ ^[1-9][0-9]{0,11}$ ]] || { echo "-G must be Unix seconds" >&2; exit 2; }
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -87,6 +91,7 @@ printf '%s\n' "$net" >"$stage/config/network"
 if [[ $net == config.yaml ]]; then
 	cp "$cfg" "$stage/config/config.yaml"
 	printf '%s\n' "$gvr" >"$stage/config/genesis-validators-root"
+	[[ -z $gtime ]] || printf '%s\n' "$gtime" >"$stage/config/genesis-time"
 fi
 [[ -z $sans ]] || printf '%s\n' "$sans" >"$stage/config/tls-sans"
 [[ -z $known ]] || cp "$known" "$stage/config/knownClients.txt"

@@ -91,7 +91,8 @@ Decision table:
 On the first boot only, `dvtee-provision` reads a tar archive from the `dvtee-prov` disk.
 
 * **What it accepts.** Keystores in charon's `validator_keys/` layout, the network (a preset, or a
-  devnet `config.yaml` with its genesis validators root), and optionally TLS SANs, pinned client
+  devnet `config.yaml` with its genesis validators root and, for anti-rollback and threshold leanXMSS shares, its
+  genesis time, pinned here rather than taken from the host), and optionally TLS SANs, pinned client
   certificates and a log level.
 * **How it checks them.** Only whitelisted names, regular files and fixed formats pass. It copies them
   to the sealed disk and writes a `provisioned` marker last. After that the disk is never read again.
