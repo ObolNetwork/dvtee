@@ -22,9 +22,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tlxmss::dealer::{CACHE_FILE, DealSpec, KEYSTORE_FILE, deal_key};
+use tlxmss::guard::Mode;
 use tlxmss::keystore::{Kdf, Keystore};
-use tlxmss::layout::{Layout, ORBIT_V0, Role};
-use tlxmss::steps::{Combiner, Pin};
+use tlxmss::layout::{ATTESTATION_BASE, Layout, ORBIT_V0, RARE_BASE, RareClass, Role};
+use tlxmss::steps::{Combiner, Pin, Signer};
 use tower::ServiceExt;
 
 const IZAR_EPOCH: u64 = 2;
@@ -100,13 +101,20 @@ struct Dealt {
 /// puts share i in `root/op{i}/keys` as `keystore-0.json` + `.txt`, the
 /// layout charon writes to `validator_keys/`.
 fn deal() -> Dealt {
+    deal_for(32)
+}
+
+/// [`deal`] for a key of `lifetime` epochs, with every range of the
+/// orbit-v0 layout: the one-offs, the attestation window, and the
+/// proposer, preferences and PTC classes at their sizes for `lifetime`.
+fn deal_for(lifetime: u64) -> Dealt {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
-    let layout = Layout::orbit_v0(IZAR_EPOCH, Role::Core, 32);
+    let layout = Layout::orbit_v0(IZAR_EPOCH, Role::Core, lifetime);
     let spec = DealSpec {
         threshold: T,
         operators: N,
-        ranges: layout.key_ranges(IZAR_EPOCH, 32).unwrap(),
+        ranges: layout.key_ranges(IZAR_EPOCH, lifetime).unwrap(),
         layout: Some(ORBIT_V0.into()),
         layout_params: None,
         vrf_slots: None,
@@ -637,6 +645,95 @@ async fn restarts_and_rollbacks_never_reopen_a_leaf() {
         );
     }
     attest(&d, &signers, 19 * 32, 18, 14).await;
+}
+
+/// A key dealt as charon deals a 2,048-epoch devnet key carries, beside its
+/// attestation window, the proposer, preferences and PTC ranges of
+/// orbit-v0 (tlxmss 456c564: a paced proposer class, a preferences class
+/// and a PTC window of one leaf per epoch). DVTEE loads it, finds exactly
+/// one attestation range, signs attestations, and leaves the rare
+/// partitions pending: nothing fences them, so they refuse both rounds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_with_the_rare_duty_ranges_loads_and_attests() {
+    const LIFETIME: u64 = 2_048;
+    let d = deal_for(LIFETIME);
+    let layout = Layout::orbit_v0(IZAR_EPOCH, Role::Core, LIFETIME);
+    let keystore = Keystore::read(&d.root.join("op0/keys/keystore-0.json")).unwrap();
+    let ranges = Pin::from_keystore(&keystore).unwrap().ranges;
+    assert_eq!(
+        ranges.as_slice(),
+        layout.key_ranges(IZAR_EPOCH, LIFETIME).unwrap().as_slice()
+    );
+
+    // The rare classes at their orbit-v0 sizes for 2,048 epochs: the
+    // 8-week paces (4,096 and 2,048 leaves over 12,600 epochs) scaled to
+    // the next power of two, and one PTC leaf per epoch of the key.
+    let sizes = [
+        (RareClass::Proposer, 1_024),
+        (RareClass::Preferences, 512),
+        (RareClass::Ptc, 2_048),
+    ];
+    for (class, leaves) in sizes {
+        assert_eq!(layout.limit(class), leaves, "{class:?}");
+        let (first, last) = (class.base(), class.base() + leaves - 1);
+        assert!(
+            ranges.as_slice().contains(&(first, last)),
+            "{class:?} [{first}, {last}] in {:?}",
+            ranges.as_slice()
+        );
+    }
+    for epoch in [IZAR_EPOCH, IZAR_EPOCH + 13, IZAR_EPOCH + LIFETIME - 1] {
+        assert!(ranges.contains(layout.ptc_leaf(epoch, IZAR_EPOCH).unwrap()));
+    }
+    let attestation: Vec<_> = ranges
+        .as_slice()
+        .iter()
+        .filter(|&&(first, last)| first >= ATTESTATION_BASE && last < RARE_BASE)
+        .collect();
+    assert_eq!(
+        attestation,
+        [&(ATTESTATION_BASE, ATTESTATION_BASE + LIFETIME as u32 - 1)]
+    );
+
+    // A fresh start at epoch 10 opens attestations from epoch 13.
+    let clocks: Vec<_> = (0..N).map(|_| clock(10)).collect();
+    for c in &clocks {
+        c.update(reading(12));
+    }
+    let signers: Vec<_> = (0..N).map(|i| signer(&d, i, clocks[i].clone())).collect();
+    let (leaf, _) = attest(&d, &signers, 13 * 32 + 5, 12, 7).await;
+    assert_eq!(leaf, layout.attestation_leaf(13).unwrap());
+    drop(signers);
+
+    // The records DVTEE left: the attestation partition is fenced and open
+    // above the signed leaf; every rare partition is still pending.
+    for i in leanxmss::members(7) {
+        let dir = d.root.join(format!(
+            "op{i}/data/leanxmss/{}/records",
+            d.pubkey.trim_start_matches("0x")
+        ));
+        let path = d.root.join(format!("op{i}/keys/keystore-0.json"));
+        let keystore = Keystore::read(&path).unwrap();
+        let pin = Pin::from_keystore(&keystore).unwrap();
+        let signer =
+            Signer::open_proved(&path, &password(&d.root, i), &dir, &pin, Mode::Resume).unwrap();
+        let guard = signer.guard();
+        guard
+            .check_open(layout.attestation_leaf(14).unwrap())
+            .unwrap();
+        for (class, _) in sizes {
+            let error = guard.check_open(class.base()).unwrap_err();
+            assert!(
+                error.contains("recovery fence"),
+                "{class:?} at {i}: {error}"
+            );
+        }
+        assert!(
+            guard
+                .check_open(layout.ptc_leaf(14, IZAR_EPOCH).unwrap())
+                .is_err()
+        );
+    }
 }
 
 #[test]
