@@ -233,6 +233,15 @@ impl Metrics {
                 );
                 let _ = writeln!(o, "dvtee_start_floor_epoch {floor}");
             }
+            if let Some(g) = c.genesis_exception() {
+                head(
+                    &mut o,
+                    "dvtee_anti_rollback_genesis_exception",
+                    "gauge",
+                    "1 if this run started by epoch 1 and so waives the attestation source rule.",
+                );
+                let _ = writeln!(o, "dvtee_anti_rollback_genesis_exception {}", u8::from(g));
+            }
             if let Some(h) = c.horizon_epoch() {
                 head(
                     &mut o,
@@ -425,6 +434,7 @@ mod tests {
             "dvtee_sign_duration_seconds_bucket{type=\"attestation\",le=\"+Inf\"} 2",
             "dvtee_sign_duration_seconds_count{type=\"attestation\"} 2",
             "dvtee_start_floor_epoch 1002",
+            "dvtee_anti_rollback_genesis_exception 0",
             "dvtee_horizon_epoch 1001",
             "dvtee_trusted_time_age_seconds 0",
             "dvtee_trusted_time_ok 1",

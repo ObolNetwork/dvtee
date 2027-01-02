@@ -647,6 +647,138 @@ async fn restarts_and_rollbacks_never_reopen_a_leaf() {
     attest(&d, &signers, 19 * 32, 18, 14).await;
 }
 
+/// A trusted-time reading before genesis.
+fn reading_before_genesis() -> Bounds {
+    Bounds {
+        earliest: GENESIS_TIME - 601,
+        latest: GENESIS_TIME - 599,
+        agreeing: 3,
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            std::fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+/// One member's phase 2 for an attestation at `slot` with `source`, after
+/// phase 1 at every member of `quorum`: the status and body of the sign
+/// request at the quorum's first member. Phase 1 runs with source = target,
+/// so only phase 2 sees the real source.
+async fn sign_status(
+    d: &Dealt,
+    signers: &[axum::Router],
+    slot: u64,
+    source: u64,
+    quorum: u16,
+) -> (StatusCode, Value) {
+    let members = leanxmss::members(quorum);
+    let mut round1 = Vec::new();
+    let mut leaf = 0;
+    for &j in &members {
+        let (status, body) = post(&signers[j], &d.pubkey, &reserve_body(slot, &[1])).await;
+        assert_eq!(status, StatusCode::OK, "reserve at {j}: {body}");
+        leaf = body["leaf"].as_str().unwrap().parse().unwrap();
+        let all = unhex(&body["shares"][0]);
+        let pos = leanxmss::quorums(N, T, j)
+            .iter()
+            .position(|&q| q == quorum)
+            .unwrap();
+        round1.push(<[u8; 20]>::try_from(&all[pos * 20..pos * 20 + 20]).unwrap());
+    }
+    let rho = d.combiner.combine_round1(leaf, &members, &round1).unwrap();
+    let proof = d.combiner.commitment_proof(leaf).unwrap();
+    let body = sign_body(
+        &attestation(slot, source, 0xcc),
+        &format!("0x{}", hex::encode(rho)),
+        Some(&format!("0x{}", hex::encode(&proof))),
+        &[quorum],
+    );
+    post(&signers[members[0]], &d.pubkey, &body).await
+}
+
+/// The genesis exception: signers that start before genesis (host C2,
+/// job-0010) sign epoch 3 with source 0, the chain's justified checkpoint
+/// until it first justifies, so a chain that needs their stake can justify.
+/// The exception belongs to that run: a later restart, or a data directory
+/// restored from genesis time, gets the source rule back.
+#[tokio::test(flavor = "multi_thread")]
+async fn signers_started_before_genesis_sign_with_source_0() {
+    let d = deal();
+    let clocks: Vec<_> = (0..N)
+        .map(|_| {
+            let c = TrustedClock::new(&network(), 1, Duration::from_secs(1 << 30), || {
+                Duration::ZERO
+            })
+            .unwrap();
+            c.update(reading_before_genesis());
+            Arc::new(c)
+        })
+        .collect();
+    for c in &clocks {
+        assert_eq!(c.floor_epoch(), Some(2));
+        assert_eq!(c.genesis_exception(), Some(true));
+    }
+    let signers: Vec<_> = (0..N).map(|i| signer(&d, i, clocks[i].clone())).collect();
+    // The data directories as they are at genesis, before anything signed.
+    let snapshot = d.root.join("snapshot");
+    for i in 0..N {
+        copy_dir(
+            &d.root.join(format!("op{i}/data")),
+            &snapshot.join(format!("op{i}")),
+        );
+    }
+    for c in &clocks {
+        c.update(reading(2));
+    }
+    // Epoch 2 is still under the floor; epoch 3 signs with source 0.
+    let (status, body) = post(&signers[0], &d.pubkey, &reserve_body(2 * 32 + 1, &[1])).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    attest(&d, &signers, 3 * 32 + 1, 0, 7).await;
+    drop(signers);
+
+    // A restart in epoch 5 doesn't inherit the exception: floor 7, so
+    // sources below 6 are refused, even with the records intact.
+    let restart = |i: usize| {
+        let c = clock(5);
+        assert_eq!(c.genesis_exception(), Some(false));
+        c.update(reading(8));
+        signer(&d, i, c)
+    };
+    let signers: Vec<_> = (0..N).map(restart).collect();
+    let (status, body) = sign_status(&d, &signers, 8 * 32 + 1, 0, 11).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::PRECONDITION_FAILED, Some("refused_source")),
+        "{body}"
+    );
+    attest(&d, &signers, 9 * 32 + 1, 6, 13).await;
+    drop(signers);
+
+    // Nor does a data directory restored from genesis time: the decision
+    // comes from trusted time only.
+    for i in 0..N {
+        let data = d.root.join(format!("op{i}/data"));
+        std::fs::remove_dir_all(&data).unwrap();
+        copy_dir(&snapshot.join(format!("op{i}")), &data);
+    }
+    let signers: Vec<_> = (0..N).map(restart).collect();
+    let (status, body) = sign_status(&d, &signers, 8 * 32 + 2, 0, 14).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::PRECONDITION_FAILED, Some("refused_source")),
+        "{body}"
+    );
+}
+
 /// A key dealt as charon deals a 2,048-epoch devnet key carries, beside its
 /// attestation window, the proposer, preferences and PTC ranges of
 /// orbit-v0 (tlxmss 456c564: a paced proposer class, a preferences class

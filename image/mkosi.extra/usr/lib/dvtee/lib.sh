@@ -11,7 +11,7 @@
 DVTEE_DATA=${DVTEE_DATA:-/var/lib/dvtee}
 
 # Every path the provisioning archive may contain.
-DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|nts-servers|metrics|proposer-config\.json|proposer-config-fee-recipients))$'
+DVTEE_TAR_NAMES='^(validator_keys/?|config/?|validator_keys/keystore-[0-9]{1,5}\.(json|txt)|config/(network|config\.yaml|genesis-validators-root|genesis-time|tls-sans|knownClients\.txt|cluster-lock\.json|tokens\.txt|log-level|keymanager-import|roughtime-servers|roughtime-quorum|nts-servers|metrics|proposer-config\.json|proposer-config-fee-recipients))$'
 
 dvtee_fail() {
 	echo "dvtee: $*" >&2
@@ -94,9 +94,12 @@ dvtee_check_config() {
 	if [[ $net == config.yaml ]]; then
 		dvtee_check_text "$c/config.yaml" 65536 || return 1
 		dvtee_check_line "$c/genesis-validators-root" '^0x[0-9a-fA-F]{64}$' 80 || return 1
+		if [[ -e $c/genesis-time ]]; then
+			dvtee_check_line "$c/genesis-time" '^[1-9][0-9]{0,11}$' 16 || return 1
+		fi
 	else
-		[[ ! -e $c/config.yaml && ! -e $c/genesis-validators-root ]] \
-			|| { dvtee_fail "config.yaml and genesis-validators-root are only for --network config.yaml"; return 1; }
+		[[ ! -e $c/config.yaml && ! -e $c/genesis-validators-root && ! -e $c/genesis-time ]] \
+			|| { dvtee_fail "config.yaml, genesis-validators-root and genesis-time are only for --network config.yaml"; return 1; }
 	fi
 	if [[ -e $c/tls-sans ]]; then
 		dvtee_check_line "$c/tls-sans" '^[A-Za-z0-9.:-]+(,[A-Za-z0-9.:-]+)*$' 512 || return 1
@@ -174,6 +177,13 @@ dvtee_build_args() {
 	)
 	if [[ $net == config.yaml ]]; then
 		DVTEE_ARGS+=(--network "$c/config.yaml" --genesis-validators-root "$(<"$c/genesis-validators-root")")
+		# The genesis time, pinned here on the sealed disk: the anti-rollback
+		# floor and its genesis exception depend on it, so it must not come
+		# from the host. With it, anti-rollback is on (threshold leanXMSS
+		# shares need it).
+		if [[ -e $c/genesis-time ]]; then
+			DVTEE_ARGS+=(--genesis-time "$(<"$c/genesis-time")" --anti-rollback true)
+		fi
 	else
 		DVTEE_ARGS+=(--network "$net")
 	fi

@@ -16,7 +16,8 @@
 //! attestation range stays closed until the first trusted-time reading, and
 //! then opens from the first epoch the clock allows (`C + k + 2`, so `C + 3`
 //! at the default `k = 1`). The clock's own check refuses targets at or below
-//! its floor, sources below `C + k`, and targets past its horizon, on every
+//! its floor, sources below `C + k` (waived for a run that starts by epoch
+//! 1, the clock's genesis exception), and targets past its horizon, on every
 //! request. A rolled-back or wiped record therefore can't reopen a leaf a
 //! previous run released: that run released nothing past its own horizon.
 //!

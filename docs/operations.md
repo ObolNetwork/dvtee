@@ -16,7 +16,9 @@ Two conditions make it worse:
 * **Non-finality.** After a restart the signer also refuses attestations whose source epoch is before
   `floor - 1`. On a finalizing chain the source is the previous epoch or the one before it, so this costs
   nothing extra. While the chain is not finalizing, the justified checkpoint lags. The guest then sits out
-  until justification catches up past its floor, which is exactly when its votes are most needed.
+  until justification catches up past its floor, which is exactly when its votes are most needed. **Never
+  restart signers during prolonged non-finality.** (A signer whose first trusted reading is in epoch 0 or 1
+  waives this rule: nothing can have been signed before genesis, see `docs/leanxmss-threshold.md`.)
 * **No trusted time.** The floor needs a quorum of time servers (Roughtime and NTS). A guest that
   starts without one refuses blocks and attestations (503) until the quorum answers.
 
